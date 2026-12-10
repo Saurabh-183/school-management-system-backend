@@ -13,6 +13,13 @@ export class AuthController {
     );
   });
 
+  static googleLogin = asyncHandler(async (req: Request, res: Response) => {
+    const result = await AuthService.googleLogin(req.body);
+    res.status(HTTP_STATUS.OK).json(
+      ApiResponse.success('Google login successful', result)
+    );
+  });
+
   static register = asyncHandler(async (req: Request, res: Response) => {
     const result = await AuthService.register(req.body);
     res.status(HTTP_STATUS.CREATED).json(

@@ -32,3 +32,14 @@ export const impersonateSchema = z.object({
 });
 
 export type ImpersonateInput = z.infer<typeof impersonateSchema>;
+
+export const googleLoginSchema = z
+  .object({
+    idToken: z.string().min(10, 'Invalid Google ID token').optional(),
+    accessToken: z.string().min(10, 'Invalid Google access token').optional(),
+  })
+  .refine((data) => Boolean(data.idToken || data.accessToken), {
+    message: 'Either idToken or accessToken must be provided for Google authentication',
+  });
+
+export type GoogleLoginInput = z.infer<typeof googleLoginSchema>;

@@ -1,27 +1,28 @@
-import { User } from '../models/user.model.js';
+import { OAuth2Client } from 'google-auth-library';
+import { User, IUser } from '../models/user.model.js';
 import { Teacher } from '../models/teacher.model.js';
 import { AppError } from '../errors/app-error.js';
-import { LoginInput, RegisterInput } from '../schemas/auth.schema.js';
+import { GoogleLoginInput, LoginInput, RegisterInput } from '../schemas/auth.schema.js';
 import { signAccessToken } from '../utils/token.js';
 import { ROLES } from '../constants/index.js';
 import { EmailService } from './email.service.js';
+import { config } from '../config/env.js';
+
+interface GoogleUserProfile {
+  googleId: string;
+  email: string;
+  fullName: string;
+  avatar: string | null;
+}
 
 export class AuthService {
   /**
-   * User Login with email & password
+   * Validate trial status, update active session, and return signed JWT + sanitized user payload
    */
-  static async login(input: LoginInput, options?: { isSuperAdminImpersonation?: boolean }) {
-    const user = await User.findOne({ email: input.email.toLowerCase() }).select('+password');
-    if (!user) {
-      throw new AppError('Invalid email or password', 401);
-    }
-
-    const isMatch = await user.comparePassword(input.password);
-    if (!isMatch) {
-      throw new AppError('Invalid email or password', 401);
-    }
-
-    // Check 72-Hour Student Trial Expiration
+  private static async issueUserSession(
+    user: IUser,
+    options?: { isSuperAdminImpersonation?: boolean }
+  ) {
     if (user.isTrial && user.trialExpiresAt && new Date() > user.trialExpiresAt) {
       user.accountStatus = 'DELETED';
       user.isOnline = false;
@@ -31,7 +32,6 @@ export class AuthService {
       );
     }
 
-    // Generate unique session ID for single concurrent login control
     let sessionId = user.currentSessionId;
     if (!options?.isSuperAdminImpersonation) {
       sessionId = Math.random().toString(36).substring(2) + Date.now().toString(36);
@@ -67,11 +67,184 @@ export class AuthService {
         teacherId: user.teacherId,
         organization: user.organization,
         classGrade: user.classGrade,
-        isTrial: user.isTrial,
+        avatar: user.avatar || null,
+        authProvider: user.authProvider || 'local',
+        isTrial: Boolean(user.isTrial),
         trialExpiresAt: user.trialExpiresAt,
         accountStatus: user.accountStatus,
       },
     };
+  }
+
+  /**
+   * Verify Google OAuth ID token or Access Token with Google
+   */
+  private static async verifyGoogleIdentity(input: GoogleLoginInput): Promise<GoogleUserProfile> {
+    if (!config.googleClientId) {
+      throw new AppError(
+        'Google OAuth is not configured on the server. Please set GOOGLE_CLIENT_ID in backend/.env.',
+        503
+      );
+    }
+
+    if (input.idToken) {
+      try {
+        const client = new OAuth2Client(config.googleClientId);
+        const ticket = await client.verifyIdToken({
+          idToken: input.idToken,
+          audience: config.googleClientId,
+        });
+        const payload = ticket.getPayload();
+        if (!payload?.email || !payload.sub) {
+          throw AppError.unauthorized('Google token is missing required account details');
+        }
+        if (!payload.email_verified) {
+          throw AppError.unauthorized('Your Google email address is not verified');
+        }
+        return {
+          googleId: payload.sub,
+          email: payload.email.toLowerCase(),
+          fullName: payload.name?.trim() || payload.email.split('@')[0],
+          avatar: payload.picture || null,
+        };
+      } catch (err: any) {
+        if (err instanceof AppError) throw err;
+        throw AppError.unauthorized('Invalid or expired Google ID token');
+      }
+    }
+
+    if (input.accessToken) {
+      try {
+        const tokenInfoRes = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(input.accessToken)}`
+        );
+        if (!tokenInfoRes.ok) {
+          throw AppError.unauthorized('Invalid or expired Google access token');
+        }
+        const tokenInfo = (await tokenInfoRes.json()) as {
+          aud?: string;
+          azp?: string;
+          email_verified?: string | boolean;
+        };
+
+        const tokenAudience = tokenInfo.aud || tokenInfo.azp;
+        if (tokenAudience !== config.googleClientId) {
+          throw AppError.unauthorized('Google access token was not issued for this application');
+        }
+
+        const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${input.accessToken}` },
+        });
+        if (!userInfoRes.ok) {
+          throw AppError.unauthorized('Failed to fetch Google user profile');
+        }
+
+        const profile = (await userInfoRes.json()) as {
+          sub?: string;
+          email?: string;
+          email_verified?: boolean;
+          name?: string;
+          picture?: string;
+        };
+
+        if (!profile.email || !profile.sub) {
+          throw AppError.unauthorized('Google profile is missing email or user identifier');
+        }
+        if (!profile.email_verified) {
+          throw AppError.unauthorized('Your Google email address is not verified');
+        }
+
+        return {
+          googleId: profile.sub,
+          email: profile.email.toLowerCase(),
+          fullName: profile.name?.trim() || profile.email.split('@')[0],
+          avatar: profile.picture || null,
+        };
+      } catch (err: any) {
+        if (err instanceof AppError) throw err;
+        throw AppError.unauthorized('Google authentication verification failed');
+      }
+    }
+
+    throw AppError.badRequest('Either idToken or accessToken is required for Google login');
+  }
+
+  /**
+   * User Login with email & password
+   */
+  static async login(input: LoginInput, options?: { isSuperAdminImpersonation?: boolean }) {
+    const user = await User.findOne({ email: input.email.toLowerCase() }).select('+password');
+    if (!user) {
+      throw new AppError('Invalid email or password', 401);
+    }
+
+    const isMatch = await user.comparePassword(input.password);
+    if (!isMatch) {
+      throw new AppError('Invalid email or password', 401);
+    }
+
+    return AuthService.issueUserSession(user, options);
+  }
+
+  /**
+   * Direct Login / Sign-up via Google OAuth
+   * Matches existing user by Google email (any role), or provisions a new 72-Hour Student Trial account.
+   */
+  static async googleLogin(input: GoogleLoginInput) {
+    const googleProfile = await AuthService.verifyGoogleIdentity(input);
+
+    let user = await User.findOne({ email: googleProfile.email });
+
+    if (user) {
+      if (!user.googleId) {
+        user.googleId = googleProfile.googleId;
+      }
+      if (googleProfile.avatar) {
+        user.avatar = googleProfile.avatar;
+      }
+      if (!user.authProvider) {
+        user.authProvider = 'google';
+      }
+      return AuthService.issueUserSession(user);
+    }
+
+    const trialExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
+    const safeFullName =
+      googleProfile.fullName.length >= 2
+        ? googleProfile.fullName.slice(0, 100)
+        : 'Mentora Student';
+
+    user = await User.create({
+      fullName: safeFullName,
+      email: googleProfile.email,
+      phone: '',
+      plainPassword: 'Signed in via Google OAuth',
+      role: ROLES.STUDENT,
+      teacherId: null,
+      organization: 'Delhi Public School (DPS Campus)',
+      classGrade: 'Class 12-A',
+      googleId: googleProfile.googleId,
+      avatar: googleProfile.avatar,
+      authProvider: 'google',
+      isTrial: true,
+      trialExpiresAt: trialExpiry,
+      accountStatus: 'TRIAL',
+      createdByName: 'Google OAuth (Public 72hr Trial)',
+      createdByRole: 'STUDENT',
+    });
+
+    await EmailService.sendWelcomeEmail({
+      fullName: user.fullName,
+      email: user.email,
+      phone: user.phone || 'Not provided (Google OAuth)',
+      role: 'STUDENT',
+      organization: user.organization || 'Delhi Public School (DPS Campus)',
+      classGrade: user.classGrade,
+      temporaryPassword: 'Signed in via Google OAuth',
+      isTrial: true,
+    });
+
+    return AuthService.issueUserSession(user);
   }
 
   /**

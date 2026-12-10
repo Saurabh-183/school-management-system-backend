@@ -5,3 +5,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .DS_Store
+COMMIT_LOG.md
+generated_pdf_report.py
+Backend_Developer_Assignment_Documentation.pdf
+seed.service.ts
