@@ -407,6 +407,101 @@ async function runTests() {
     teacherCompleteRes
   );
 
+  console.log('\n--- Testing Multi-Tenant ERP (Principal -> Admin -> Teacher -> Student -> Parent) ---');
+
+  const superAdminLoginRes = await request('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'superadmin@gmail.com', password: '#*Saurabh8737@' }),
+  });
+  const superToken = superAdminLoginRes.data?.data?.accessToken as string | undefined;
+  assert(
+    superAdminLoginRes.status === 200 && !!superToken,
+    'ERP: Super Admin logs in successfully',
+    superAdminLoginRes
+  );
+
+  const principalLoginRes = await request('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'principal@dps.edu', password: 'Password@123' }),
+  });
+  const principalToken = principalLoginRes.data?.data?.accessToken as string | undefined;
+  assert(
+    principalLoginRes.status === 200 && principalLoginRes.data?.data?.user?.role === 'PRINCIPAL',
+    'ERP: Principal logs in with schoolId in token payload',
+    principalLoginRes
+  );
+
+  if (superToken && principalToken) {
+    // Create second isolated school tenant to verify cross-tenant isolation
+    const school2Res = await request('/schools', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${superToken}` },
+      body: JSON.stringify({
+        name: `Isolated Academy ${timestamp}`,
+        code: `ISO${String(timestamp).slice(-5)}`,
+        address: 'Campus B',
+      }),
+    });
+    assert(school2Res.status === 201 && !!school2Res.data?.data?._id, 'ERP: Super Admin creates secondary school tenant', school2Res);
+    const school2Id = school2Res.data?.data?._id as string;
+
+    // Principal cannot access secondary school tenant (req.user.schoolId enforced)
+    const crossTenantGet = await request(`/schools/${school2Id}`, {
+      headers: { Authorization: `Bearer ${principalToken}` },
+    });
+    assert(
+      crossTenantGet.status === 403,
+      'ERP Security: Principal blocked from accessing another school tenant (403 Forbidden)',
+      crossTenantGet
+    );
+
+    // Principal creates Classroom & Subject in own school
+    const clsRes = await request('/academics/classrooms', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${principalToken}` },
+      body: JSON.stringify({ name: `Grade ${String(timestamp).slice(-3)}`, section: 'B', academicYear: '2026-2027' }),
+    });
+    assert(clsRes.status === 201 && !!clsRes.data?.data?._id, 'ERP: Principal creates Classroom in own school', clsRes);
+
+    const subjRes = await request('/academics/subjects', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${principalToken}` },
+      body: JSON.stringify({ name: 'Operating Systems', code: `OS${String(timestamp).slice(-4)}`, classroomId: clsRes.data?.data?._id }),
+    });
+    assert(subjRes.status === 201 && !!subjRes.data?.data?._id, 'ERP: Principal creates Subject in own school', subjRes);
+
+    // Parent logs in and views linked child overview
+    const parentLoginRes = await request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'parent.agnihotri@example.com', password: 'Password@123' }),
+    });
+    const parentToken = parentLoginRes.data?.data?.accessToken as string | undefined;
+    assert(
+      parentLoginRes.status === 200 && parentLoginRes.data?.data?.user?.role === 'PARENT',
+      'ERP: Parent logs in successfully',
+      parentLoginRes
+    );
+
+    if (parentToken) {
+      const parentOverviewRes = await request('/parents/overview', {
+        headers: { Authorization: `Bearer ${parentToken}` },
+      });
+      assert(
+        parentOverviewRes.status === 200 && Array.isArray(parentOverviewRes.data?.data?.children),
+        'ERP: Parent retrieves linked children attendance, grades, fees, and sessions',
+        parentOverviewRes
+      );
+
+      // Parent forbidden from creating classrooms or recording grades
+      const parentCreateClsRes = await request('/academics/classrooms', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${parentToken}` },
+        body: JSON.stringify({ name: 'Unauthorized', section: 'X' }),
+      });
+      assert(parentCreateClsRes.status === 403, 'ERP RBAC: Parent forbidden from creating classroom (403)', parentCreateClsRes);
+    }
+  }
+
   console.log('\n====================================================');
   console.log(`📊 TEST SUITE SUMMARY: ${passed} PASSED | ${failed} FAILED`);
   console.log('====================================================\n');

@@ -2,14 +2,24 @@ import { User } from '../models/user.model.js';
 import { Teacher } from '../models/teacher.model.js';
 import { Session } from '../models/session.model.js';
 import { Notification } from '../models/notification.model.js';
-import { SESSION_STATUS, ROLES } from '../constants/index.js';
+import { School } from '../models/school.model.js';
+import { Classroom } from '../models/classroom.model.js';
+import { Subject } from '../models/subject.model.js';
+import { Attendance } from '../models/attendance.model.js';
+import { Grade } from '../models/grade.model.js';
+import { FeeInvoice } from '../models/fee.model.js';
+import { Announcement } from '../models/announcement.model.js';
+import { ATTENDANCE_STATUS, FEE_STATUS, SESSION_STATUS, ROLES } from '../constants/index.js';
 
 export interface SeedResult {
   success: boolean;
   message: string;
   counts: {
+    schools: number;
     superAdmins: number;
+    principals: number;
     admins: number;
+    parents: number;
     teachers: number;
     users: number;
     sessions: number;
@@ -31,26 +41,38 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
       success: true,
       message: `Database already contains ${existingCount} users. Auto-seed skipped.`,
       counts: {
+        schools: await School.countDocuments(),
         superAdmins: await User.countDocuments({ role: ROLES.SUPER_ADMIN }),
+        principals: await User.countDocuments({ role: ROLES.PRINCIPAL }),
         admins: await User.countDocuments({ role: ROLES.ADMIN }),
+        parents: await User.countDocuments({ role: ROLES.PARENT }),
         teachers: await Teacher.countDocuments(),
         users: existingCount,
         sessions: await Session.countDocuments(),
       },
       demoAccounts: [
-        { name: 'Saurabh Agnihotri (Super Admin)', role: 'SUPER_ADMIN', email: 'superadmin@gmail.com', organization: 'Central Admin Council' },
+        { name: 'Saurabh Agnihotri (Super Admin)', role: 'SUPER_ADMIN', email: 'superadmin@gmail.com', organization: 'Mentora Central Education Council' },
+        { name: 'Dr. Meera Kulkarni (Principal)', role: 'PRINCIPAL', email: 'principal@dps.edu', organization: 'Delhi Public School (DPS Campus)' },
         { name: 'Prince Agnihotri (School Admin)', role: 'ADMIN', email: 'prince.agnihotri@example.com', organization: 'Delhi Public School (DPS Campus)' },
         { name: 'Abhishek Singh', role: 'TEACHER', email: 'abhishek.singh@example.com', organization: 'Delhi Public School (DPS Campus)' },
         { name: 'Manas Tiwari', role: 'TEACHER', email: 'manas.tiwari@example.com', organization: 'Delhi Public School (DPS Campus)' },
         { name: 'Saurabh Agnihotri', role: 'STUDENT', email: 'saurabh.agnihotri@example.com', organization: 'Delhi Public School (DPS Campus)' },
         { name: 'Anjali Verma', role: 'STUDENT', email: 'anjali.verma@example.com', organization: 'Delhi Public School (DPS Campus)' },
+        { name: 'Rajesh Agnihotri (Parent)', role: 'PARENT', email: 'parent.agnihotri@example.com', organization: 'Delhi Public School (DPS Campus)' },
       ],
-      credentialsSummary: 'Super Admin: superadmin@gmail.com / #*Saurabh8737@ | All other demo accounts: Password@123',
+      credentialsSummary: 'Super Admin: superadmin@gmail.com / #*Saurabh8737@ | Principal/Admin/Teacher/Student/Parent: Password@123',
     };
   }
 
   // Clear existing collections if forced or if empty
   await Promise.all([
+    School.deleteMany({}),
+    Classroom.deleteMany({}),
+    Subject.deleteMany({}),
+    Attendance.deleteMany({}),
+    Grade.deleteMany({}),
+    FeeInvoice.deleteMany({}),
+    Announcement.deleteMany({}),
     User.deleteMany({}),
     Teacher.deleteMany({}),
     Session.deleteMany({}),
@@ -58,14 +80,23 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
   ]);
 
   const schoolOrg = 'Delhi Public School (DPS Campus)';
+  const primarySchool = await School.create({
+    name: schoolOrg,
+    code: 'DPSMAIN',
+    address: 'Sector 12, R.K. Puram, New Delhi',
+    phone: '+911126174235',
+    email: 'office@dps.edu',
+    status: 'ACTIVE',
+  });
 
-  // 1. Create Teachers
+  // 1. Create Teachers scoped to primarySchool
   const teachers = await Teacher.create([
     {
       fullName: 'Abhishek Singh',
       email: 'abhishek.singh@example.com',
       specialization: 'Full Stack Web Development & Node.js',
       experience: 8,
+      schoolId: primarySchool._id,
       organization: schoolOrg,
       assignedClasses: ['Class 11-A', 'Class 12-A'],
     },
@@ -74,6 +105,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
       email: 'manas.tiwari@example.com',
       specialization: 'Data Structures & Algorithms',
       experience: 6,
+      schoolId: primarySchool._id,
       organization: schoolOrg,
       assignedClasses: ['Class 10-B', 'Class 12-A'],
     },
@@ -82,16 +114,16 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
       email: 'saurabh.mentor@example.com',
       specialization: 'System Architecture & Cloud Backend',
       experience: 10,
+      schoolId: primarySchool._id,
       organization: schoolOrg,
       assignedClasses: ['Class 12-A'],
     },
   ]);
 
-  // 2. Create Users with Passwords, plainPasswords, Creator Hierarchy and Statuses
+  // 2. Create Users across Principal -> Admin -> Teacher -> Student -> Parent hierarchy
   const defaultPassword = 'Password@123';
   const superAdminPassword = '#*Saurabh8737@';
 
-  // A. Super Admin
   const superAdminUser = await User.create({
     fullName: 'Saurabh Agnihotri (Super Admin)',
     email: 'superadmin@gmail.com',
@@ -99,6 +131,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: superAdminPassword,
     plainPassword: superAdminPassword,
     role: ROLES.SUPER_ADMIN,
+    schoolId: null,
     organization: 'Mentora Central Education Council',
     classGrade: 'System Super Admin',
     accountStatus: 'ACTIVE',
@@ -110,7 +143,27 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     createdByRole: 'ROOT',
   });
 
-  // B. School Admin (Created by Super Admin)
+  const principalUser = await User.create({
+    fullName: 'Dr. Meera Kulkarni',
+    email: 'principal@dps.edu',
+    phone: '+919876543201',
+    password: defaultPassword,
+    plainPassword: defaultPassword,
+    role: ROLES.PRINCIPAL,
+    schoolId: primarySchool._id,
+    organization: schoolOrg,
+    classGrade: 'School Principal',
+    accountStatus: 'ACTIVE',
+    isTrial: false,
+    isOnline: false,
+    createdBy: superAdminUser._id,
+    createdByName: superAdminUser.fullName,
+    createdByRole: ROLES.SUPER_ADMIN,
+  });
+
+  primarySchool.principalId = principalUser._id;
+  await primarySchool.save();
+
   const schoolAdminUser = await User.create({
     fullName: 'Prince Agnihotri',
     email: 'prince.agnihotri@example.com',
@@ -118,6 +171,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: defaultPassword,
     plainPassword: defaultPassword,
     role: ROLES.ADMIN,
+    schoolId: primarySchool._id,
     organization: schoolOrg,
     classGrade: 'Head of Administration',
     accountStatus: 'ACTIVE',
@@ -126,12 +180,11 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     lastLoginAt: new Date(Date.now() - 3600000 * 3),
     lastLogoutAt: new Date(Date.now() - 3600000 * 2),
     lastActiveAt: new Date(Date.now() - 3600000 * 2),
-    createdBy: superAdminUser._id,
-    createdByName: superAdminUser.fullName,
-    createdByRole: ROLES.SUPER_ADMIN,
+    createdBy: principalUser._id,
+    createdByName: principalUser.fullName,
+    createdByRole: ROLES.PRINCIPAL,
   });
 
-  // C. Teachers (Created by School Admin)
   const teacherUser1 = await User.create({
     fullName: 'Abhishek Singh',
     email: 'abhishek.singh@example.com',
@@ -139,6 +192,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: defaultPassword,
     plainPassword: defaultPassword,
     role: ROLES.TEACHER,
+    schoolId: primarySchool._id,
     teacherId: teachers[0]._id,
     organization: schoolOrg,
     classGrade: 'Senior Mentor',
@@ -159,6 +213,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: defaultPassword,
     plainPassword: defaultPassword,
     role: ROLES.TEACHER,
+    schoolId: primarySchool._id,
     teacherId: teachers[1]._id,
     organization: schoolOrg,
     classGrade: 'Senior Mentor',
@@ -172,10 +227,8 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     createdByRole: ROLES.ADMIN,
   });
 
-  // Link teachers in Teacher collection to their admin creator
   await Teacher.updateMany({}, { createdBy: schoolAdminUser._id, createdByName: schoolAdminUser.fullName });
 
-  // D. Students (Created by Teacher Abhishek Singh)
   const studentUser1 = await User.create({
     fullName: 'Saurabh Agnihotri',
     email: 'saurabh.agnihotri@example.com',
@@ -183,6 +236,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: defaultPassword,
     plainPassword: defaultPassword,
     role: ROLES.STUDENT,
+    schoolId: primarySchool._id,
     organization: schoolOrg,
     classGrade: 'Class 12-A',
     accountStatus: 'ACTIVE',
@@ -202,6 +256,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: defaultPassword,
     plainPassword: defaultPassword,
     role: ROLES.STUDENT,
+    schoolId: primarySchool._id,
     organization: schoolOrg,
     classGrade: 'Class 12-A',
     accountStatus: 'ACTIVE',
@@ -214,7 +269,25 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     createdByRole: ROLES.TEACHER,
   });
 
-  // E. Trial Student (Active 72-Hour Web Evaluation)
+  const parentUser = await User.create({
+    fullName: 'Rajesh Agnihotri',
+    email: 'parent.agnihotri@example.com',
+    phone: '+919876543250',
+    password: defaultPassword,
+    plainPassword: defaultPassword,
+    role: ROLES.PARENT,
+    schoolId: primarySchool._id,
+    studentIds: [studentUser1._id, studentUser2._id],
+    organization: schoolOrg,
+    classGrade: 'Parent / Guardian',
+    accountStatus: 'ACTIVE',
+    isTrial: false,
+    isOnline: false,
+    createdBy: schoolAdminUser._id,
+    createdByName: schoolAdminUser.fullName,
+    createdByRole: ROLES.ADMIN,
+  });
+
   const trialStudent = await User.create({
     fullName: 'Kavita Sharma',
     email: 'kavita.sharma@example.com',
@@ -222,11 +295,12 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: defaultPassword,
     plainPassword: defaultPassword,
     role: ROLES.STUDENT,
-    organization: 'Self-Registered Web Trial',
+    schoolId: primarySchool._id,
+    organization: schoolOrg,
     classGrade: 'Class 11-B (Trial)',
     accountStatus: 'TRIAL',
     isTrial: true,
-    trialExpiresAt: new Date(Date.now() + 48 * 3600 * 1000), // 48 hours left
+    trialExpiresAt: new Date(Date.now() + 48 * 3600 * 1000),
     isOnline: true,
     lastLoginAt: new Date(Date.now() - 600000),
     lastActiveAt: new Date(),
@@ -234,7 +308,6 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     createdByRole: 'SELF_TRIAL',
   });
 
-  // F. Expired Trial Student
   const expiredStudent = await User.create({
     fullName: 'Rahul Joshi',
     email: 'rahul.joshi@example.com',
@@ -242,11 +315,12 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     password: defaultPassword,
     plainPassword: defaultPassword,
     role: ROLES.STUDENT,
-    organization: 'Self-Registered Web Trial',
+    schoolId: primarySchool._id,
+    organization: schoolOrg,
     classGrade: 'Class 10-A (Trial)',
     accountStatus: 'EXPIRED',
     isTrial: true,
-    trialExpiresAt: new Date(Date.now() - 2 * 3600 * 1000), // Expired 2 hours ago
+    trialExpiresAt: new Date(Date.now() - 2 * 3600 * 1000),
     isOnline: false,
     lastLoginAt: new Date(Date.now() - 75 * 3600 * 1000),
     lastLogoutAt: new Date(Date.now() - 74 * 3600 * 1000),
@@ -263,6 +337,8 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     studentUser2,
     trialStudent,
     expiredStudent,
+    principalUser,
+    parentUser,
   ];
 
   // 3. Create Sessions for Today & Tomorrow dynamically
@@ -627,24 +703,172 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     },
   ]);
 
+  // 4b. Seed School ERP Modules (Classrooms, Subjects, Attendance, Grades, Fees, Announcements)
+  const classrooms = await Classroom.create([
+    {
+      schoolId: primarySchool._id,
+      name: 'Class 12',
+      section: 'A',
+      academicYear: '2026-2027',
+      classTeacherId: teachers[0]._id,
+      capacity: 40,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      name: 'Class 11',
+      section: 'A',
+      academicYear: '2026-2027',
+      classTeacherId: teachers[1]._id,
+      capacity: 40,
+      createdBy: schoolAdminUser._id,
+    },
+  ]);
+
+  await User.updateMany(
+    { _id: { $in: [studentUser1._id, studentUser2._id] } },
+    { classroomId: classrooms[0]._id }
+  );
+
+  const subjects = await Subject.create([
+    {
+      schoolId: primarySchool._id,
+      name: 'Full Stack Web Development',
+      code: 'CS401',
+      classroomId: classrooms[0]._id,
+      teacherId: teachers[0]._id,
+      credits: 4,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      name: 'Data Structures & Algorithms',
+      code: 'CS302',
+      classroomId: classrooms[0]._id,
+      teacherId: teachers[1]._id,
+      credits: 4,
+      createdBy: schoolAdminUser._id,
+    },
+  ]);
+
+  await Attendance.create([
+    {
+      schoolId: primarySchool._id,
+      studentId: studentUser1._id,
+      classroomId: classrooms[0]._id,
+      subjectId: subjects[0]._id,
+      date: today,
+      status: ATTENDANCE_STATUS.PRESENT,
+      remarks: 'Active participation',
+      markedBy: teacherUser1._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      studentId: studentUser2._id,
+      classroomId: classrooms[0]._id,
+      subjectId: subjects[0]._id,
+      date: today,
+      status: ATTENDANCE_STATUS.PRESENT,
+      remarks: 'On time',
+      markedBy: teacherUser1._id,
+    },
+  ]);
+
+  await Grade.create([
+    {
+      schoolId: primarySchool._id,
+      studentId: studentUser1._id,
+      subjectId: subjects[0]._id,
+      classroomId: classrooms[0]._id,
+      title: 'Midterm Node.js Architecture Exam',
+      assessmentType: 'EXAM',
+      score: 92,
+      maxScore: 100,
+      letterGrade: 'A+',
+      remarks: 'Excellent API & aggregation design',
+      term: 'Term 1 (2026-27)',
+      gradedBy: teacherUser1._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      studentId: studentUser2._id,
+      subjectId: subjects[1]._id,
+      classroomId: classrooms[0]._id,
+      title: 'Dynamic Programming Quiz',
+      assessmentType: 'QUIZ',
+      score: 44,
+      maxScore: 50,
+      letterGrade: 'A',
+      remarks: 'Strong recurrence derivation',
+      term: 'Term 1 (2026-27)',
+      gradedBy: teacherUser2._id,
+    },
+  ]);
+
+  await FeeInvoice.create([
+    {
+      schoolId: primarySchool._id,
+      studentId: studentUser1._id,
+      title: 'Term 1 Tuition Fee (2026-27)',
+      category: 'TUITION',
+      amount: 18500,
+      dueDate: new Date(Date.now() + 14 * 86400 * 1000),
+      status: FEE_STATUS.PAID,
+      paidAt: new Date(Date.now() - 2 * 86400 * 1000),
+      paymentReference: 'TXN-DPS-2026-101',
+      issuedBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      studentId: studentUser2._id,
+      title: 'Term 1 Tuition Fee (2026-27)',
+      category: 'TUITION',
+      amount: 18500,
+      dueDate: new Date(Date.now() + 10 * 86400 * 1000),
+      status: FEE_STATUS.PENDING,
+      issuedBy: schoolAdminUser._id,
+    },
+  ]);
+
+  await Announcement.create([
+    {
+      schoolId: primarySchool._id,
+      title: 'Term 1 Parent-Teacher Review Schedule',
+      content: 'Parents and students of Class 12-A can review attendance and midterm grades directly from the Parent and Student portals this Friday.',
+      priority: 'IMPORTANT',
+      targetRoles: [ROLES.PRINCIPAL, ROLES.ADMIN, ROLES.TEACHER, ROLES.STUDENT, ROLES.PARENT],
+      authorId: principalUser._id,
+      authorName: principalUser.fullName,
+      authorRole: ROLES.PRINCIPAL,
+    },
+  ]);
+
+  await Session.updateMany({}, { schoolId: primarySchool._id });
+  await Notification.updateMany({}, { schoolId: primarySchool._id });
+
   return {
     success: true,
-    message: 'Database seeded successfully with Super Admin, School Admin, Teachers, Students, and Sessions!',
+    message: 'Database seeded successfully with School, Principal, Admin, Teachers, Students, Parent, ERP Modules, and Sessions!',
     counts: {
+      schools: 1,
       superAdmins: 1,
+      principals: 1,
       admins: 1,
+      parents: 1,
       teachers: teachers.length,
       users: users.length,
       sessions: sessions.length,
     },
     demoAccounts: [
-      { name: 'Saurabh Agnihotri (Super Admin)', role: 'SUPER_ADMIN', email: 'superadmin@gmail.com', organization: 'Central Admin Council' },
+      { name: 'Saurabh Agnihotri (Super Admin)', role: 'SUPER_ADMIN', email: 'superadmin@gmail.com', organization: 'Mentora Central Education Council' },
+      { name: 'Dr. Meera Kulkarni (Principal)', role: 'PRINCIPAL', email: 'principal@dps.edu', organization: schoolOrg },
       { name: 'Prince Agnihotri (School Admin)', role: 'ADMIN', email: 'prince.agnihotri@example.com', organization: schoolOrg },
       { name: 'Abhishek Singh', role: 'TEACHER', email: 'abhishek.singh@example.com', organization: schoolOrg },
       { name: 'Manas Tiwari', role: 'TEACHER', email: 'manas.tiwari@example.com', organization: schoolOrg },
       { name: 'Saurabh Agnihotri', role: 'STUDENT', email: 'saurabh.agnihotri@example.com', organization: schoolOrg },
       { name: 'Anjali Verma', role: 'STUDENT', email: 'anjali.verma@example.com', organization: schoolOrg },
+      { name: 'Rajesh Agnihotri (Parent)', role: 'PARENT', email: 'parent.agnihotri@example.com', organization: schoolOrg },
     ],
-    credentialsSummary: 'Super Admin: superadmin@gmail.com / #*Saurabh8737@ | All other demo accounts: Password@123',
+    credentialsSummary: 'Super Admin: superadmin@gmail.com / #*Saurabh8737@ | Principal/Admin/Teacher/Student/Parent: Password@123',
   };
 };

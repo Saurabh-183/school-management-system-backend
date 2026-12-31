@@ -9,6 +9,7 @@
     "build": "rimraf dist && tsc",
     "start": "node dist/server.js",
     "seed": "tsx src/scripts/seed.ts",
+    "migrate:schools": "tsx src/scripts/migrate-schools.ts",
     "test:api": "tsx src/scripts/test-api.ts",
     "typecheck": "tsc --noEmit"
   },
