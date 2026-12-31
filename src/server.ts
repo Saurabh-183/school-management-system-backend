@@ -8,15 +8,15 @@ import { runSeed } from './services/seed.service.js';
 const startServer = async () => {
   await connectDB();
 
-  // Auto-seed initial demo data if database is empty
+  // Auto-seed initial demo data only outside production when ALLOW_DEV_SEED is enabled
   try {
     const userCount = await User.countDocuments();
-    if (userCount === 0) {
+    if (userCount === 0 && config.nodeEnv !== 'production' && config.allowDevSeed) {
       console.log('[Seed] Database is currently empty. Running auto-seed for demo profiles and initial sessions...');
       const seedRes = await runSeed(false);
       console.log(`[Seed] Auto-seed completed successfully: ${seedRes.counts.users} users, ${seedRes.counts.teachers} teachers, ${seedRes.counts.sessions} sessions created.`);
     } else {
-      console.log(`[Seed] Database already initialized with ${userCount} users. Auto-seed skipped.`);
+      console.log(`[Seed] Database initialized (${userCount} users). Auto-seed skipped.`);
     }
   } catch (seedErr) {
     console.warn('[Seed Warning] Auto-seed check encountered an issue (non-fatal):', seedErr);
