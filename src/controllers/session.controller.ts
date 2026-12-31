@@ -3,6 +3,7 @@ import { SessionService } from '../services/session.service.js';
 import { ApiResponse } from '../utils/api-response.js';
 import { HTTP_STATUS } from '../constants/index.js';
 import { asyncHandler } from '../utils/async-handler.js';
+import { resolveTenantSchoolId } from '../middlewares/auth.middleware.js';
 
 export class SessionController {
   /**
@@ -10,7 +11,7 @@ export class SessionController {
    * POST /sessions
    */
   static createSession = asyncHandler(async (req: Request, res: Response) => {
-    const session = await SessionService.createSession(req.body, req.user);
+    const session = await SessionService.createSession(req.body, req.user!);
     res.status(HTTP_STATUS.CREATED).json(
       ApiResponse.success('Session created successfully', session)
     );
@@ -21,14 +22,18 @@ export class SessionController {
    * GET /sessions/available?dateTimestamp={timestamp}&page=1&limit=10&search=...
    */
   static getAvailableSessions = asyncHandler(async (req: Request, res: Response) => {
-    const { dateTimestamp, page, limit, search } = req.query;
-    const scopedSchoolId =
-      req.user && req.user.role !== 'SUPER_ADMIN' ? req.user.schoolId : null;
+    const { dateTimestamp, page, limit, search, schoolId, timezone } = req.query;
+    const scopedSchoolId = resolveTenantSchoolId(
+      req.user!,
+      typeof schoolId === 'string' ? schoolId : undefined
+    );
+
     const result = await SessionService.getAvailableSessions(dateTimestamp as string, {
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
-      search: search as string | undefined,
-      schoolId: scopedSchoolId,
+      search: typeof search === 'string' ? search : undefined,
+      schoolId: scopedSchoolId ? scopedSchoolId.toString() : null,
+      timezone: typeof timezone === 'string' ? timezone : undefined,
     });
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Available sessions retrieved successfully', result)
@@ -41,8 +46,8 @@ export class SessionController {
    */
   static bookSession = asyncHandler(async (req: Request, res: Response) => {
     const id = req.params.id as string;
-    const { userId } = req.body;
-    const session = await SessionService.bookSession(id, userId);
+    const { userId } = req.body as { userId: string };
+    const session = await SessionService.bookSession(id, userId, req.user!);
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Session booked successfully', session)
     );
@@ -54,7 +59,7 @@ export class SessionController {
    */
   static completeSession = asyncHandler(async (req: Request, res: Response) => {
     const id = req.params.id as string;
-    const session = await SessionService.completeSession(id);
+    const session = await SessionService.completeSession(id, req.user!);
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Session marked as completed successfully', session)
     );
@@ -66,11 +71,15 @@ export class SessionController {
    */
   static addLectureNote = asyncHandler(async (req: Request, res: Response) => {
     const id = req.params.id as string;
-    const session = await SessionService.addLectureNote(id, {
-      ...req.body,
-      authorName: req.user?.fullName || req.body.authorName,
-      authorUserId: req.user?.userId,
-    });
+    const session = await SessionService.addLectureNote(
+      id,
+      {
+        ...req.body,
+        authorName: req.user!.fullName || req.body.authorName,
+        authorUserId: req.user!.userId,
+      },
+      req.user!
+    );
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Lecture note added successfully', session)
     );
@@ -82,10 +91,14 @@ export class SessionController {
    */
   static addVideoLecture = asyncHandler(async (req: Request, res: Response) => {
     const id = req.params.id as string;
-    const session = await SessionService.addVideoLecture(id, {
-      ...req.body,
-      authorUserId: req.user?.userId,
-    });
+    const session = await SessionService.addVideoLecture(
+      id,
+      {
+        ...req.body,
+        authorUserId: req.user!.userId,
+      },
+      req.user!
+    );
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Video lecture attached successfully', session)
     );
@@ -97,10 +110,14 @@ export class SessionController {
    */
   static addSubjectDocument = asyncHandler(async (req: Request, res: Response) => {
     const id = req.params.id as string;
-    const session = await SessionService.addSubjectDocument(id, {
-      ...req.body,
-      authorUserId: req.user?.userId,
-    });
+    const session = await SessionService.addSubjectDocument(
+      id,
+      {
+        ...req.body,
+        authorUserId: req.user!.userId,
+      },
+      req.user!
+    );
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Subject document uploaded successfully', session)
     );
@@ -112,7 +129,7 @@ export class SessionController {
    */
   static getSessionResources = asyncHandler(async (req: Request, res: Response) => {
     const id = req.params.id as string;
-    const resources = await SessionService.getSessionResources(id);
+    const resources = await SessionService.getSessionResources(id, req.user!);
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Learning resources retrieved successfully', resources)
     );

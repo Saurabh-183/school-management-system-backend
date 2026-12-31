@@ -4,6 +4,7 @@ import { User, IUser } from '../models/user.model.js';
 import { Teacher } from '../models/teacher.model.js';
 import { Session } from '../models/session.model.js';
 import { School } from '../models/school.model.js';
+import { AuditLog } from '../models/auditLog.model.js';
 import { ApiResponse } from '../utils/api-response.js';
 import { HTTP_STATUS, SESSION_STATUS, ROLES } from '../constants/index.js';
 import { asyncHandler } from '../utils/async-handler.js';
@@ -21,7 +22,10 @@ export class AdminController {
    * General platform overview scoped by schoolId for non-SUPER_ADMIN
    */
   static getOverview = asyncHandler(async (req: Request, res: Response) => {
-    const scopedSchoolId = req.user ? resolveTenantSchoolId(req.user) : null;
+    const scopedSchoolId = resolveTenantSchoolId(
+      req.user!,
+      typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined
+    );
     const userFilter = scopedSchoolId ? { schoolId: scopedSchoolId } : {};
     const teacherFilter = scopedSchoolId ? { schoolId: scopedSchoolId } : {};
     const sessionFilter = scopedSchoolId ? { schoolId: scopedSchoolId } : {};
@@ -102,7 +106,10 @@ export class AdminController {
         schoolDoc = await School.create({
           name: organization.trim(),
           code: `${cleanCode}${Date.now().toString().slice(-3)}`,
+          board: 'CBSE',
+          timezone: 'Asia/Kolkata',
           status: 'ACTIVE',
+          plan: 'STARTER',
           createdBy: new Types.ObjectId(req.user!.userId),
         });
       }
@@ -434,6 +441,19 @@ export class AdminController {
           activeAccounts,
         },
         logs,
+      })
+    );
+  });
+
+  static getAuditLogs = asyncHandler(async (_req: Request, res: Response) => {
+    const auditLogs = await AuditLog.find()
+      .sort({ timestamp: -1 })
+      .limit(100);
+
+    res.status(HTTP_STATUS.OK).json(
+      ApiResponse.success('Immutable audit logs retrieved', {
+        total: auditLogs.length,
+        auditLogs,
       })
     );
   });

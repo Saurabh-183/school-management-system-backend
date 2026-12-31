@@ -5,27 +5,60 @@ import { School } from '../models/school.model.js';
 import { CreateTeacherInput } from '../schemas/teacher.schema.js';
 import { AppError } from '../errors/app-error.js';
 import { SESSION_STATUS, ROLES } from '../constants/index.js';
+import { TokenPayload } from '../utils/token.js';
+import { resolveTenantSchoolId } from '../middlewares/auth.middleware.js';
+
+function assertTeacherSchoolAccess(teacher: ITeacher, actor: TokenPayload): void {
+  if (actor.role === ROLES.SUPER_ADMIN) {
+    return;
+  }
+
+  if (!actor.schoolId || !Types.ObjectId.isValid(actor.schoolId)) {
+    throw AppError.forbidden('Tenant isolation error: Account is not assigned to a valid school');
+  }
+
+  if (!teacher.schoolId || teacher.schoolId.toString() !== actor.schoolId) {
+    throw AppError.forbidden('Tenant isolation error: Cannot access teacher belonging to another school');
+  }
+}
 
 export class TeacherService {
   static async createTeacher(
     data: CreateTeacherInput,
-    creator?: { userId: string; schoolId?: string | null; organization?: string }
+    creator: { userId: string; role: TokenPayload['role']; schoolId?: string | null; organization?: string }
   ): Promise<ITeacher> {
     const existingTeacher = await Teacher.findOne({ email: data.email.toLowerCase() });
     if (existingTeacher) {
       throw AppError.conflict(`Teacher with email '${data.email}' already exists`);
     }
 
-    let resolvedSchoolId: Types.ObjectId | null = null;
-    let org = creator?.organization || 'Delhi Public School (DPS Campus)';
+    const scopedSchoolId = resolveTenantSchoolId(
+      {
+        userId: creator.userId,
+        email: '',
+        fullName: '',
+        role: creator.role,
+        schoolId: creator.schoolId ?? null,
+      },
+      data.schoolId
+    );
 
-    if (creator?.schoolId && Types.ObjectId.isValid(creator.schoolId)) {
-      resolvedSchoolId = new Types.ObjectId(creator.schoolId);
+    let resolvedSchoolId: Types.ObjectId | null = scopedSchoolId;
+    let org = creator.organization || 'Delhi Public School (DPS Campus)';
+
+    if (resolvedSchoolId) {
       const schoolDoc = await School.findById(resolvedSchoolId).select('name');
-      if (schoolDoc) org = schoolDoc.name;
+      if (!schoolDoc) {
+        throw AppError.notFound('Target school tenant not found');
+      }
+      org = schoolDoc.name;
     } else {
       const defaultSchool = await School.findOne({ name: org });
-      if (defaultSchool) resolvedSchoolId = defaultSchool._id;
+      if (!defaultSchool) {
+        throw AppError.badRequest('schoolId is required when creating a teacher as Super Admin');
+      }
+      resolvedSchoolId = defaultSchool._id;
+      org = defaultSchool.name;
     }
 
     return Teacher.create({
@@ -33,17 +66,18 @@ export class TeacherService {
       email: data.email.toLowerCase(),
       specialization: data.specialization,
       experience: data.experience,
+      assignedClasses: data.assignedClasses || ['Class 10-A', 'Class 12-A'],
       schoolId: resolvedSchoolId,
       organization: org,
-      createdBy: creator?.userId ? new Types.ObjectId(creator.userId) : null,
+      createdBy: creator.userId ? new Types.ObjectId(creator.userId) : null,
     });
   }
 
-  static async getAllTeachers(filter?: {
+  static async getAllTeachers(filter: {
     schoolId?: string | null;
-    role?: string;
+    role: string;
   }): Promise<ITeacher[]> {
-    if (filter && filter.role !== ROLES.SUPER_ADMIN) {
+    if (filter.role !== ROLES.SUPER_ADMIN) {
       if (!filter.schoolId || !Types.ObjectId.isValid(filter.schoolId)) {
         throw AppError.forbidden('Tenant isolation error: Account is not assigned to a school');
       }
@@ -52,27 +86,38 @@ export class TeacherService {
     return Teacher.find().sort({ createdAt: -1 });
   }
 
-  static async getTeacherById(id: string): Promise<ITeacher | null> {
-    return Teacher.findById(id);
+  static async getTeacherById(id: string, actor: TokenPayload): Promise<ITeacher> {
+    const teacher = await Teacher.findById(id);
+    if (!teacher) {
+      throw AppError.notFound(`Teacher not found with ID: ${id}`);
+    }
+    assertTeacherSchoolAccess(teacher, actor);
+    return teacher;
   }
 
   /**
    * Get all sessions for a teacher separated into Available, Booked, and Completed
-   * Implemented using MongoDB Aggregation Pipeline ($facet)
+   * Enforces strict schoolId isolation for non-SUPER_ADMIN actors.
    */
-  static async getTeacherSessions(teacherId: string) {
+  static async getTeacherSessions(teacherId: string, actor: TokenPayload) {
     const teacher = await Teacher.findById(teacherId);
     if (!teacher) {
       throw AppError.notFound(`Teacher not found with ID: ${teacherId}`);
     }
 
+    assertTeacherSchoolAccess(teacher, actor);
+
     const teacherObjectId = new Types.ObjectId(teacherId);
+    const matchFilter: Record<string, unknown> = {
+      teacherId: teacherObjectId,
+    };
+    if (actor.role !== ROLES.SUPER_ADMIN && actor.schoolId && Types.ObjectId.isValid(actor.schoolId)) {
+      matchFilter.schoolId = new Types.ObjectId(actor.schoolId);
+    }
 
     const pipeline: PipelineStage[] = [
       {
-        $match: {
-          teacherId: teacherObjectId,
-        },
+        $match: matchFilter,
       },
       {
         $lookup: {
@@ -91,6 +136,7 @@ export class TeacherService {
       {
         $project: {
           _id: 1,
+          schoolId: 1,
           startTime: 1,
           endTime: 1,
           status: 1,

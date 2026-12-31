@@ -7,49 +7,38 @@ import {
   bookSessionParamSchema,
   bookSessionBodySchema,
   completeSessionParamSchema,
+  sessionIdParamSchema,
+  createLectureNoteSchema,
+  createVideoLectureSchema,
+  createSubjectDocumentSchema,
 } from '../schemas/session.schema.js';
-import { optionalAuth } from '../middlewares/auth.middleware.js';
+import { authenticateUser, requireRole } from '../middlewares/auth.middleware.js';
 import { ROLES } from '../constants/index.js';
 
 const router = Router();
 
-// API 2 - Create Session (RBAC: TEACHER or ADMIN)
+router.use(authenticateUser);
+
+// API 2 - Create Session (RBAC: TEACHER, ADMIN, PRINCIPAL, SUPER_ADMIN)
 router.post(
   '/',
-  optionalAuth,
-  (req, res, next) => {
-    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: `Forbidden: Only TEACHER, ADMIN, or PRINCIPAL can schedule sessions. Current role: '${req.user.role}'`,
-      });
-    }
-    next();
-  },
+  requireRole(ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN),
   validateRequest({ body: createSessionSchema }),
   SessionController.createSession
 );
 
-// API 3 - Available Sessions for Booking
+// API 3 - Available Sessions for Booking (strictly scoped by schoolId & school.timezone)
 router.get(
   '/available',
-  optionalAuth,
   validateRequest({ query: getAvailableSessionsQuerySchema }),
   SessionController.getAvailableSessions
 );
 
-// API 4 - Book Session (RBAC: STUDENT or ADMIN)
+// API 4 - Book Session (RBAC: STUDENT, ADMIN, PRINCIPAL, SUPER_ADMIN)
 router.post(
   '/:id/book',
-  optionalAuth,
-  (req, res, next) => {
-    if (req.user && !([ROLES.STUDENT, ROLES.ADMIN] as string[]).includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: `Forbidden: Only STUDENT or ADMIN can book sessions. Current role: '${req.user.role}'`,
-      });
-    }
-    // Auto-inject userId from token if not explicitly provided
+  requireRole(ROLES.STUDENT, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN),
+  (req, _res, next) => {
     if (req.user && !req.body?.userId) {
       req.body = { ...req.body, userId: req.user.userId };
     }
@@ -59,75 +48,42 @@ router.post(
   SessionController.bookSession
 );
 
-// API 5 - Mark Session Complete (RBAC: TEACHER or ADMIN)
+// API 5 - Mark Session Complete (RBAC: TEACHER, ADMIN, PRINCIPAL, SUPER_ADMIN)
 router.patch(
   '/:id/complete',
-  optionalAuth,
-  (req, res, next) => {
-    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: `Forbidden: Only TEACHER, ADMIN, or PRINCIPAL can complete sessions. Current role: '${req.user.role}'`,
-      });
-    }
-    next();
-  },
+  requireRole(ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN),
   validateRequest({ params: completeSessionParamSchema }),
   SessionController.completeSession
 );
 
-// Learning Resources: Get Resources (Notes, Videos, Documents)
+// Learning Resources: Get Resources (Notes, Videos, Documents) - tenant scoped
 router.get(
   '/:id/resources',
-  optionalAuth,
+  validateRequest({ params: sessionIdParamSchema }),
   SessionController.getSessionResources
 );
 
-// Learning Resources: Add Lecture Note (Teacher / Admin)
+// Learning Resources: Add Lecture Note
 router.post(
   '/:id/notes',
-  optionalAuth,
-  (req, res, next) => {
-    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Forbidden: Only Teachers or Admins can upload lecture notes.',
-      });
-    }
-    next();
-  },
+  requireRole(ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN),
+  validateRequest({ params: sessionIdParamSchema, body: createLectureNoteSchema }),
   SessionController.addLectureNote
 );
 
-// Learning Resources: Add Video Lecture (Teacher / Admin)
+// Learning Resources: Add Video Lecture
 router.post(
   '/:id/videos',
-  optionalAuth,
-  (req, res, next) => {
-    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Forbidden: Only Teachers or Admins can upload video lectures.',
-      });
-    }
-    next();
-  },
+  requireRole(ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN),
+  validateRequest({ params: sessionIdParamSchema, body: createVideoLectureSchema }),
   SessionController.addVideoLecture
 );
 
-// Learning Resources: Upload Subject Document (Teacher / Admin)
+// Learning Resources: Upload Subject Document
 router.post(
   '/:id/documents',
-  optionalAuth,
-  (req, res, next) => {
-    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Forbidden: Only Teachers or Admins can upload subject documents.',
-      });
-    }
-    next();
-  },
+  requireRole(ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN),
+  validateRequest({ params: sessionIdParamSchema, body: createSubjectDocumentSchema }),
   SessionController.addSubjectDocument
 );
 

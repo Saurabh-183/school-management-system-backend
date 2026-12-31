@@ -1,20 +1,40 @@
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc.js';
+import timezone from 'dayjs/plugin/timezone.js';
 import { PipelineStage, Types } from 'mongoose';
 import { Session, ISession } from '../models/session.model.js';
 import { Teacher } from '../models/teacher.model.js';
 import { User } from '../models/user.model.js';
+import { School } from '../models/school.model.js';
 import { AppError } from '../errors/app-error.js';
 import { ROLES, SESSION_STATUS } from '../constants/index.js';
 import { CreateSessionInput } from '../schemas/session.schema.js';
 import { NotificationService } from './notification.service.js';
 import { TokenPayload } from '../utils/token.js';
 
+dayjs.extend(utc);
+dayjs.extend(timezone);
+
+function assertSessionTenantAccess(session: ISession, actor: TokenPayload): void {
+  if (actor.role === ROLES.SUPER_ADMIN) {
+    return;
+  }
+
+  if (!actor.schoolId || !Types.ObjectId.isValid(actor.schoolId)) {
+    throw AppError.forbidden('Tenant isolation error: Account is not assigned to a valid school');
+  }
+
+  if (!session.schoolId || session.schoolId.toString() !== actor.schoolId) {
+    throw AppError.forbidden('Tenant isolation error: Cannot access session belonging to another school');
+  }
+}
+
 export class SessionService {
   /**
    * API 2 - Create Session
-   * Create a new session for a teacher. Default status should be AVAILABLE.
-   * Validate teacher exists and endTime is greater than startTime.
+   * Create a new session for a teacher scoped to schoolId.
    */
-  static async createSession(data: CreateSessionInput, actor?: TokenPayload): Promise<ISession> {
+  static async createSession(data: CreateSessionInput, actor: TokenPayload): Promise<ISession> {
     const start = new Date(data.startTime);
     const end = new Date(data.endTime);
 
@@ -27,20 +47,21 @@ export class SessionService {
       throw AppError.notFound(`Teacher not found with ID: ${data.teacherId}`);
     }
 
-    if (actor && actor.role !== ROLES.SUPER_ADMIN) {
+    if (actor.role !== ROLES.SUPER_ADMIN) {
       if (!actor.schoolId) {
         throw AppError.forbidden('Tenant isolation error: Account is not assigned to a school');
       }
-      if (teacher.schoolId && teacher.schoolId.toString() !== actor.schoolId) {
+      if (!teacher.schoolId || teacher.schoolId.toString() !== actor.schoolId) {
         throw AppError.forbidden('Cannot schedule a session for a teacher in another school');
+      }
+      if (actor.role === ROLES.TEACHER && actor.teacherId && actor.teacherId !== teacher._id.toString()) {
+        throw AppError.forbidden('Teachers can only schedule sessions for their own profile');
       }
     }
 
     const overlappingSession = await Session.findOne({
       teacherId: new Types.ObjectId(data.teacherId),
-      $or: [
-        { startTime: { $lt: end }, endTime: { $gt: start } },
-      ],
+      $or: [{ startTime: { $lt: end }, endTime: { $gt: start } }],
     });
 
     if (overlappingSession) {
@@ -51,9 +72,9 @@ export class SessionService {
 
     const resolvedSchoolId =
       teacher.schoolId ||
-      (actor?.schoolId && Types.ObjectId.isValid(actor.schoolId) ? new Types.ObjectId(actor.schoolId) : null);
+      (actor.schoolId && Types.ObjectId.isValid(actor.schoolId) ? new Types.ObjectId(actor.schoolId) : null);
 
-    const session = await Session.create({
+    return Session.create({
       schoolId: resolvedSchoolId,
       teacherId: new Types.ObjectId(data.teacherId),
       startTime: start,
@@ -62,17 +83,21 @@ export class SessionService {
       userId: null,
       completedAt: null,
     });
-
-    return session;
   }
 
   /**
    * API 3 - Available Sessions for Booking
-   * Implemented using MongoDB Aggregation Pipeline.
+   * Uses school.timezone + Day.js local day boundaries instead of hardcoded UTC midnight.
    */
   static async getAvailableSessions(
     dateTimestamp: string,
-    options?: { page?: number; limit?: number; search?: string; schoolId?: string | null }
+    options: {
+      page?: number;
+      limit?: number;
+      search?: string;
+      schoolId?: string | null;
+      timezone?: string;
+    }
   ) {
     let parsedDate: Date;
     if (/^\d+$/.test(dateTimestamp)) {
@@ -86,40 +111,50 @@ export class SessionService {
       throw AppError.badRequest('Invalid date timestamp provided');
     }
 
-    const startOfDayUTC = new Date(Date.UTC(
-      parsedDate.getUTCFullYear(),
-      parsedDate.getUTCMonth(),
-      parsedDate.getUTCDate(),
-      0, 0, 0, 0
-    ));
-    const endOfDayUTC = new Date(Date.UTC(
-      parsedDate.getUTCFullYear(),
-      parsedDate.getUTCMonth(),
-      parsedDate.getUTCDate(),
-      23, 59, 59, 999
-    ));
+    let effectiveTimezone = 'Asia/Kolkata';
+    if (options.schoolId && Types.ObjectId.isValid(options.schoolId)) {
+      const school = await School.findById(options.schoolId).select('timezone');
+      if (school?.timezone) {
+        effectiveTimezone = school.timezone;
+      }
+    }
+    if (options.timezone && options.timezone.trim()) {
+      effectiveTimezone = options.timezone.trim();
+    }
 
-    const page = options?.page ? Math.max(1, Number(options.page)) : 1;
-    const limit = options?.limit ? Math.max(1, Number(options.limit)) : 10;
+    let localDay: dayjs.Dayjs;
+    try {
+      localDay = dayjs.tz(parsedDate, effectiveTimezone);
+      if (!localDay.isValid()) {
+        throw new Error('Invalid timezone conversion');
+      }
+    } catch {
+      effectiveTimezone = 'Asia/Kolkata';
+      localDay = dayjs.tz(parsedDate, effectiveTimezone);
+    }
+
+    const startOfDayLocal = localDay.startOf('day').toDate();
+    const endOfDayLocal = localDay.endOf('day').toDate();
+
+    const page = options.page ? Math.max(1, Number(options.page)) : 1;
+    const limit = options.limit ? Math.max(1, Number(options.limit)) : 10;
     const skip = (page - 1) * limit;
-    const search = options?.search?.trim();
+    const search = options.search?.trim();
 
     const initialMatch: Record<string, unknown> = {
       status: SESSION_STATUS.AVAILABLE,
       startTime: {
-        $gte: startOfDayUTC,
-        $lte: endOfDayUTC,
+        $gte: startOfDayLocal,
+        $lte: endOfDayLocal,
       },
     };
-    if (options?.schoolId && Types.ObjectId.isValid(options.schoolId)) {
+
+    if (options.schoolId && Types.ObjectId.isValid(options.schoolId)) {
       initialMatch.schoolId = new Types.ObjectId(options.schoolId);
     }
 
     const pipeline: PipelineStage[] = [
-      {
-        $match: initialMatch,
-      },
-      // Stage 2: Join teacher details
+      { $match: initialMatch },
       {
         $lookup: {
           from: 'teachers',
@@ -128,7 +163,6 @@ export class SessionService {
           as: 'teacher',
         },
       },
-      // Stage 3: Unwind teacher object
       {
         $unwind: {
           path: '$teacher',
@@ -137,7 +171,6 @@ export class SessionService {
       },
     ];
 
-    // Stage 4 (Optional): Debounced search on teacher name or specialization
     if (search) {
       const searchRegex = new RegExp(search, 'i');
       pipeline.push({
@@ -151,10 +184,10 @@ export class SessionService {
       });
     }
 
-    // Stage 5: Project clean format
     pipeline.push({
       $project: {
         _id: 1,
+        schoolId: 1,
         startTime: 1,
         endTime: 1,
         status: 1,
@@ -170,15 +203,10 @@ export class SessionService {
       },
     });
 
-    // Stage 6: Facet for server-side pagination & metadata
     pipeline.push({
       $facet: {
         metadata: [{ $count: 'total' }],
-        sessions: [
-          { $sort: { startTime: 1 } },
-          { $skip: skip },
-          { $limit: limit },
-        ],
+        sessions: [{ $sort: { startTime: 1 } }, { $skip: skip }, { $limit: limit }],
       },
     });
 
@@ -188,7 +216,8 @@ export class SessionService {
     const totalPages = Math.ceil(total / limit) || 1;
 
     return {
-      date: startOfDayUTC.toISOString().split('T')[0],
+      date: localDay.format('YYYY-MM-DD'),
+      timezone: effectiveTimezone,
       totalAvailable: total,
       pagination: {
         total,
@@ -201,28 +230,33 @@ export class SessionService {
   }
 
   /**
-   * API 4 - Book Session
-   * Rules:
-   * - User must exist.
-   * - Session must exist.
-   * - Only AVAILABLE sessions can be booked.
-   * - A booked session cannot be booked again.
-   * - Update session status to BOOKED and associate it with the user.
+   * API 4 - Book Session (strict schoolId & ownership isolation)
    */
-  static async bookSession(sessionId: string, userId: string) {
-    // Rule 1: User must exist
+  static async bookSession(sessionId: string, userId: string, actor: TokenPayload) {
+    if (actor.role === ROLES.STUDENT && actor.userId !== userId) {
+      throw AppError.forbidden('Students can only book sessions for their own account');
+    }
+
     const user = await User.findById(userId);
     if (!user) {
       throw AppError.notFound(`User not found with ID: ${userId}`);
     }
 
-    // Rule 2: Session must exist
     const existingSession = await Session.findById(sessionId);
     if (!existingSession) {
       throw AppError.notFound(`Session not found with ID: ${sessionId}`);
     }
 
-    // Rule 3 & 4: Only AVAILABLE sessions can be booked
+    assertSessionTenantAccess(existingSession, actor);
+
+    if (
+      existingSession.schoolId &&
+      user.schoolId &&
+      existingSession.schoolId.toString() !== user.schoolId.toString()
+    ) {
+      throw AppError.forbidden('Tenant isolation error: Student and session belong to different schools');
+    }
+
     if (existingSession.status === SESSION_STATUS.BOOKED) {
       throw AppError.badRequest('Session is already booked and cannot be booked again');
     }
@@ -230,7 +264,6 @@ export class SessionService {
       throw AppError.badRequest('Session has already been completed');
     }
 
-    // Rule 5: Atomic update to prevent race conditions
     const updatedSession = await Session.findOneAndUpdate(
       { _id: new Types.ObjectId(sessionId), status: SESSION_STATUS.AVAILABLE },
       {
@@ -248,7 +281,6 @@ export class SessionService {
       throw AppError.conflict('Session was just booked by another user. Please choose another session.');
     }
 
-    // Trigger Notifications for both Teacher and Student
     NotificationService.notifyForSessionBooking(sessionId, userId).catch((err) =>
       console.error('[Notification Trigger Error] Failed to notify for session booking:', err)
     );
@@ -257,20 +289,24 @@ export class SessionService {
   }
 
   /**
-   * API 5 - Mark Session Complete
-   * Rules:
-   * - Session must exist.
-   * - Only BOOKED sessions can be marked as completed.
-   * - Update status to COMPLETED and set completedAt.
+   * API 5 - Mark Session Complete (strict schoolId isolation)
    */
-  static async completeSession(sessionId: string) {
-    // Rule 1: Session must exist
+  static async completeSession(sessionId: string, actor: TokenPayload) {
     const existingSession = await Session.findById(sessionId);
     if (!existingSession) {
       throw AppError.notFound(`Session not found with ID: ${sessionId}`);
     }
 
-    // Rule 2: Only BOOKED sessions can be marked as completed
+    assertSessionTenantAccess(existingSession, actor);
+
+    if (
+      actor.role === ROLES.TEACHER &&
+      actor.teacherId &&
+      existingSession.teacherId.toString() !== actor.teacherId
+    ) {
+      throw AppError.forbidden('Teachers can only mark their own sessions as complete');
+    }
+
     if (existingSession.status === SESSION_STATUS.AVAILABLE) {
       throw AppError.badRequest('Cannot complete an AVAILABLE session. Session must be booked first.');
     }
@@ -278,7 +314,6 @@ export class SessionService {
       throw AppError.badRequest('Session is already completed.');
     }
 
-    // Rule 3: Update status to COMPLETED and set completedAt
     const updatedSession = await Session.findOneAndUpdate(
       { _id: new Types.ObjectId(sessionId), status: SESSION_STATUS.BOOKED },
       {
@@ -292,7 +327,6 @@ export class SessionService {
       .populate('teacherId', 'fullName email specialization experience')
       .populate('userId', 'fullName email phone');
 
-    // Trigger Completion Notification to enrolled student
     NotificationService.notifyStudentForSessionCompletion(sessionId).catch((err) =>
       console.error('[Notification Trigger Error] Failed to notify for session completion:', err)
     );
@@ -301,13 +335,20 @@ export class SessionService {
   }
 
   /**
-   * Add a lecture note to a session
+   * Add a lecture note to a session (tenant-scoped)
    */
-  static async addLectureNote(sessionId: string, note: { title: string; content: string; authorName?: string; authorUserId?: string }) {
+  static async addLectureNote(
+    sessionId: string,
+    note: { title: string; content: string; authorName?: string; authorUserId?: string },
+    actor: TokenPayload
+  ) {
     const session = await Session.findById(sessionId);
     if (!session) {
       throw AppError.notFound(`Session not found with ID: ${sessionId}`);
     }
+
+    assertSessionTenantAccess(session, actor);
+
     session.notes.push({
       title: note.title,
       content: note.content,
@@ -316,7 +357,6 @@ export class SessionService {
     });
     await session.save();
 
-    // Trigger Academic Material Notification to students
     NotificationService.notifyStudentsForTeacherUpload({
       sessionId,
       resourceType: 'notes',
@@ -329,13 +369,20 @@ export class SessionService {
   }
 
   /**
-   * Add a video lecture to a session
+   * Add a video lecture to a session (tenant-scoped)
    */
-  static async addVideoLecture(sessionId: string, video: { title: string; videoUrl: string; duration?: string; description?: string; authorUserId?: string }) {
+  static async addVideoLecture(
+    sessionId: string,
+    video: { title: string; videoUrl: string; duration?: string; description?: string; authorUserId?: string },
+    actor: TokenPayload
+  ) {
     const session = await Session.findById(sessionId);
     if (!session) {
       throw AppError.notFound(`Session not found with ID: ${sessionId}`);
     }
+
+    assertSessionTenantAccess(session, actor);
+
     session.videoLectures.push({
       title: video.title,
       videoUrl: video.videoUrl,
@@ -345,7 +392,6 @@ export class SessionService {
     });
     await session.save();
 
-    // Trigger Video Lecture Notification to students
     NotificationService.notifyStudentsForTeacherUpload({
       sessionId,
       resourceType: 'video',
@@ -357,13 +403,20 @@ export class SessionService {
   }
 
   /**
-   * Add a subject document to a session
+   * Add a subject document to a session (tenant-scoped)
    */
-  static async addSubjectDocument(sessionId: string, doc: { title: string; fileUrl: string; fileType?: string; fileSize?: string; authorUserId?: string }) {
+  static async addSubjectDocument(
+    sessionId: string,
+    doc: { title: string; fileUrl: string; fileType?: string; fileSize?: string; authorUserId?: string },
+    actor: TokenPayload
+  ) {
     const session = await Session.findById(sessionId);
     if (!session) {
       throw AppError.notFound(`Session not found with ID: ${sessionId}`);
     }
+
+    assertSessionTenantAccess(session, actor);
+
     session.documents.push({
       title: doc.title,
       fileUrl: doc.fileUrl,
@@ -373,7 +426,6 @@ export class SessionService {
     });
     await session.save();
 
-    // Trigger Document Notification to students
     NotificationService.notifyStudentsForTeacherUpload({
       sessionId,
       resourceType: 'document',
@@ -385,17 +437,21 @@ export class SessionService {
   }
 
   /**
-   * Get all learning resources for a session
+   * Get all learning resources for a session (strict schoolId isolation)
    */
-  static async getSessionResources(sessionId: string) {
+  static async getSessionResources(sessionId: string, actor: TokenPayload) {
     const session = await Session.findById(sessionId)
       .populate('teacherId', 'fullName email specialization')
       .populate('userId', 'fullName email');
     if (!session) {
       throw AppError.notFound(`Session not found with ID: ${sessionId}`);
     }
+
+    assertSessionTenantAccess(session, actor);
+
     return {
       sessionId: session._id,
+      schoolId: session.schoolId || null,
       teacher: session.teacherId,
       user: session.userId,
       startTime: session.startTime,
