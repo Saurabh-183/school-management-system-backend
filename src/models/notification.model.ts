@@ -9,6 +9,7 @@ export type NotificationType =
   | 'SYSTEM';            // Platform system alert
 
 export interface INotification extends Document {
+  schoolId?: Types.ObjectId | null;
   recipientId: Types.ObjectId;
   senderId?: Types.ObjectId | null;
   senderName: string;
@@ -19,7 +20,7 @@ export interface INotification extends Document {
   relatedSessionId?: Types.ObjectId | null;
   relatedResourceType?: 'notes' | 'video' | 'document' | 'session' | 'teacher' | null;
   targetTab?: string | null;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
   isRead: boolean;
   readAt?: Date | null;
   createdAt: Date;
@@ -28,6 +29,12 @@ export interface INotification extends Document {
 
 const NotificationSchema = new Schema<INotification>(
   {
+    schoolId: {
+      type: Schema.Types.ObjectId,
+      ref: 'School',
+      default: null,
+      index: true,
+    },
     recipientId: {
       type: Schema.Types.ObjectId,
       ref: 'User',

@@ -1,15 +1,24 @@
-import { Types } from 'mongoose';
+import { FilterQuery, PipelineStage, Types } from 'mongoose';
 import { User, IUser } from '../models/user.model.js';
 import { Session } from '../models/session.model.js';
+import { School } from '../models/school.model.js';
 import { AppError } from '../errors/app-error.js';
 import { CreateUserInput } from '../schemas/user.schema.js';
 import { SESSION_STATUS, ROLES } from '../constants/index.js';
 import { EmailService } from './email.service.js';
 
+export interface UserCreatorContext {
+  userId: string;
+  fullName: string;
+  role: string;
+  schoolId?: string | null;
+  organization?: string;
+}
+
 export class UserService {
   /**
    * API 1 - Create User
-   * Creates a new student / user under the creator's facility or classroom.
+   * Creates a new student / user under the creator's school tenant.
    */
   static async createUser(
     data: CreateUserInput & {
@@ -17,14 +26,29 @@ export class UserService {
       classGrade?: string;
       password?: string;
     },
-    creator?: { userId: string; fullName: string; role: string; organization?: string }
+    creator?: UserCreatorContext
   ): Promise<IUser> {
     const existingUser = await User.findOne({ email: data.email.toLowerCase() });
     if (existingUser) {
       throw AppError.conflict(`User with email '${data.email}' already exists`);
     }
 
-    const org = data.organization || creator?.organization || 'Delhi Public School (DPS Campus)';
+    let resolvedSchoolId: Types.ObjectId | null = null;
+    let org = creator?.organization || data.organization || 'Delhi Public School (DPS Campus)';
+
+    if (creator?.schoolId && Types.ObjectId.isValid(creator.schoolId)) {
+      resolvedSchoolId = new Types.ObjectId(creator.schoolId);
+      const schoolDoc = await School.findById(resolvedSchoolId).select('name');
+      if (schoolDoc) {
+        org = schoolDoc.name;
+      }
+    } else {
+      const defaultSchool = await School.findOne({ name: org });
+      if (defaultSchool) {
+        resolvedSchoolId = defaultSchool._id;
+      }
+    }
+
     const assignedClass = data.classGrade || 'Class 12-A';
     const pwd = data.password || 'Password@123';
 
@@ -35,6 +59,7 @@ export class UserService {
       password: pwd,
       plainPassword: pwd,
       role: ROLES.STUDENT,
+      schoolId: resolvedSchoolId,
       organization: org,
       classGrade: assignedClass,
       createdBy: creator?.userId ? new Types.ObjectId(creator.userId) : null,
@@ -44,7 +69,6 @@ export class UserService {
       accountStatus: 'ACTIVE',
     });
 
-    // Send professional onboarding welcome email
     await EmailService.sendWelcomeEmail({
       fullName: newUser.fullName,
       email: newUser.email,
@@ -59,55 +83,58 @@ export class UserService {
     return newUser;
   }
 
-  /**
-   * Find user by ID
-   */
   static async getUserById(id: string): Promise<IUser | null> {
-    return await User.findById(id);
+    return User.findById(id);
   }
 
   /**
-   * Get all users with hierarchical role isolation:
-   * - Super Admin: views all users
-   * - School Admin: views users under their organization / facility
-   * - Teacher: views strictly students created by them under their facility
+   * Get all users with strict schoolId tenant isolation for non-SUPER_ADMIN roles
    */
-  static async getAllUsers(filterUser?: { userId: string; role: string; organization?: string }): Promise<IUser[]> {
+  static async getAllUsers(filterUser?: {
+    userId: string;
+    role: string;
+    schoolId?: string | null;
+    organization?: string;
+  }): Promise<IUser[]> {
     if (!filterUser || filterUser.role === ROLES.SUPER_ADMIN) {
-      return await User.find().sort({ createdAt: -1 });
+      return User.find().sort({ createdAt: -1 });
     }
 
-    if (filterUser.role === ROLES.ADMIN) {
-      return await User.find({
-        $or: [
-          { organization: filterUser.organization },
-          { createdBy: new Types.ObjectId(filterUser.userId) },
-        ],
-      }).sort({ createdAt: -1 });
+    const schoolObjectId =
+      filterUser.schoolId && Types.ObjectId.isValid(filterUser.schoolId)
+        ? new Types.ObjectId(filterUser.schoolId)
+        : null;
+
+    if (!schoolObjectId) {
+      throw AppError.forbidden('Tenant isolation error: Account is not assigned to a school');
+    }
+
+    if (filterUser.role === ROLES.PRINCIPAL || filterUser.role === ROLES.ADMIN) {
+      return User.find({ schoolId: schoolObjectId }).sort({ createdAt: -1 });
     }
 
     if (filterUser.role === ROLES.TEACHER) {
-      const orConditions: any[] = [
-        { createdBy: new Types.ObjectId(filterUser.userId) },
-      ];
-      if (filterUser.organization) {
-        orConditions.push({ organization: filterUser.organization, role: ROLES.STUDENT });
-      }
-      return await User.find({ $or: orConditions }).sort({ createdAt: -1 });
+      const query: FilterQuery<IUser> = {
+        schoolId: schoolObjectId,
+        role: ROLES.STUDENT,
+      };
+      return User.find(query).sort({ createdAt: -1 });
     }
 
-    return await User.find({ _id: new Types.ObjectId(filterUser.userId) });
+    if (filterUser.role === ROLES.PARENT) {
+      const parentDoc = await User.findOne({ _id: new Types.ObjectId(filterUser.userId), schoolId: schoolObjectId }).select('studentIds');
+      const ids = parentDoc?.studentIds || [];
+      return User.find({ _id: { $in: ids }, schoolId: schoolObjectId }).sort({ createdAt: -1 });
+    }
+
+    return User.find({ _id: new Types.ObjectId(filterUser.userId), schoolId: schoolObjectId });
   }
 
   /**
    * API 6 - User Session List
-   * Return all sessions for the user separated into:
-   * - Upcoming Sessions
-   * - Completed Sessions
-   * Mandatory: Implemented using MongoDB Aggregation Pipeline ($facet).
+   * Implemented using MongoDB Aggregation Pipeline ($facet).
    */
   static async getUserSessions(userId: string) {
-    // Validate user existence
     const user = await User.findById(userId);
     if (!user) {
       throw AppError.notFound(`User not found with ID: ${userId}`);
@@ -115,14 +142,12 @@ export class UserService {
 
     const userObjectId = new Types.ObjectId(userId);
 
-    const pipeline: any[] = [
-      // Stage 1: Match sessions associated with the user
+    const pipeline: PipelineStage[] = [
       {
         $match: {
           userId: userObjectId,
         },
       },
-      // Stage 2: Join teacher details
       {
         $lookup: {
           from: 'teachers',
@@ -131,14 +156,12 @@ export class UserService {
           as: 'teacher',
         },
       },
-      // Stage 3: Unwind teacher object
       {
         $unwind: {
           path: '$teacher',
           preserveNullAndEmptyArrays: true,
         },
       },
-      // Stage 4: Project clean fields
       {
         $project: {
           _id: 1,
@@ -157,7 +180,6 @@ export class UserService {
           },
         },
       },
-      // Stage 5: Facet into Upcoming and Completed sessions
       {
         $facet: {
           upcomingSessions: [

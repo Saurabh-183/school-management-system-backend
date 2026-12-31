@@ -18,10 +18,10 @@ router.post(
   '/',
   optionalAuth,
   (req, res, next) => {
-    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN] as string[]).includes(req.user.role)) {
+    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: `Forbidden: Only TEACHER or ADMIN can schedule sessions. Current role: '${req.user.role}'`,
+        message: `Forbidden: Only TEACHER, ADMIN, or PRINCIPAL can schedule sessions. Current role: '${req.user.role}'`,
       });
     }
     next();
@@ -33,6 +33,7 @@ router.post(
 // API 3 - Available Sessions for Booking
 router.get(
   '/available',
+  optionalAuth,
   validateRequest({ query: getAvailableSessionsQuerySchema }),
   SessionController.getAvailableSessions
 );
@@ -63,10 +64,10 @@ router.patch(
   '/:id/complete',
   optionalAuth,
   (req, res, next) => {
-    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
+    if (req.user && !([ROLES.TEACHER, ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: `Forbidden: Only TEACHER or ADMIN can complete sessions. Current role: '${req.user.role}'`,
+        message: `Forbidden: Only TEACHER, ADMIN, or PRINCIPAL can complete sessions. Current role: '${req.user.role}'`,
       });
     }
     next();

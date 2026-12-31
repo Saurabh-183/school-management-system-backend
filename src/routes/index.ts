@@ -5,11 +5,13 @@ import teacherRoutes from './teacher.routes.js';
 import sessionRoutes from './session.routes.js';
 import adminRoutes from './admin.routes.js';
 import notificationRoutes from './notification.routes.js';
+import schoolRoutes from './school.routes.js';
+import erpRoutes from './erp.routes.js';
 import { runSeed } from '../services/seed.service.js';
 
 const router = Router();
 
-router.get('/health', (_req, res) => {
+router.get('/health', (_req: Request, res: Response) => {
   res.status(200).json({
     status: 'OK',
     uptime: process.uptime(),
@@ -17,16 +19,16 @@ router.get('/health', (_req, res) => {
   });
 });
 
-// Seed endpoint for instant cloud database initialization & demo reset
 const handleSeed = async (req: Request, res: Response) => {
   try {
     const forceReset = req.query.reset === 'true' || req.body?.reset === true || true;
     const result = await runSeed(forceReset);
     res.status(200).json(result);
-  } catch (error: any) {
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : 'Seeding failed';
     res.status(500).json({
       success: false,
-      message: error.message || 'Seeding failed',
+      message: msg,
     });
   }
 };
@@ -40,5 +42,7 @@ router.use('/teachers', teacherRoutes);
 router.use('/sessions', sessionRoutes);
 router.use('/admin', adminRoutes);
 router.use('/notifications', notificationRoutes);
+router.use('/schools', schoolRoutes);
+router.use('/', erpRoutes);
 
 export default router;

@@ -28,6 +28,7 @@ export interface ISubjectDocument {
 }
 
 export interface ISession extends Document {
+  schoolId?: Types.ObjectId | null;
   teacherId: Types.ObjectId;
   userId: Types.ObjectId | null;
   startTime: Date;
@@ -43,6 +44,12 @@ export interface ISession extends Document {
 
 const sessionSchema = new Schema<ISession>(
   {
+    schoolId: {
+      type: Schema.Types.ObjectId,
+      ref: 'School',
+      default: null,
+      index: true,
+    },
     teacherId: {
       type: Schema.Types.ObjectId,
       ref: 'Teacher',

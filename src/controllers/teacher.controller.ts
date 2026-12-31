@@ -8,7 +8,16 @@ import { AppError } from '../errors/app-error.js';
 
 export class TeacherController {
   static createTeacher = asyncHandler(async (req: Request, res: Response) => {
-    const teacher = await TeacherService.createTeacher(req.body);
+    let creator;
+    if (req.user) {
+      const userDoc = await User.findById(req.user.userId).select('organization schoolId');
+      creator = {
+        userId: req.user.userId,
+        schoolId: req.user.schoolId || (userDoc?.schoolId ? userDoc.schoolId.toString() : null),
+        organization: userDoc?.organization,
+      };
+    }
+    const teacher = await TeacherService.createTeacher(req.body, creator);
     res.status(HTTP_STATUS.CREATED).json(
       ApiResponse.success('Teacher created successfully', teacher)
     );
@@ -17,10 +26,9 @@ export class TeacherController {
   static getAllTeachers = asyncHandler(async (req: Request, res: Response) => {
     let filter;
     if (req.user) {
-      const userDoc = await User.findById(req.user.userId);
+      const userDoc = await User.findById(req.user.userId).select('schoolId');
       filter = {
-        organization: userDoc?.organization,
-        createdBy: req.user.userId,
+        schoolId: req.user.schoolId || (userDoc?.schoolId ? userDoc.schoolId.toString() : null),
         role: req.user.role,
       };
     }

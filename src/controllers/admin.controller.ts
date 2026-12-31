@@ -1,24 +1,34 @@
 import { Request, Response } from 'express';
-import { Types } from 'mongoose';
-import { User } from '../models/user.model.js';
+import { FilterQuery, Types } from 'mongoose';
+import { User, IUser } from '../models/user.model.js';
 import { Teacher } from '../models/teacher.model.js';
 import { Session } from '../models/session.model.js';
+import { School } from '../models/school.model.js';
 import { ApiResponse } from '../utils/api-response.js';
 import { HTTP_STATUS, SESSION_STATUS, ROLES } from '../constants/index.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import { AppError } from '../errors/app-error.js';
 import { EmailService } from '../services/email.service.js';
 import { NotificationService } from '../services/notification.service.js';
+import { requireTenantSchoolId, resolveTenantSchoolId } from '../middlewares/auth.middleware.js';
+
+interface PopulatedTeacherId {
+  _id?: Types.ObjectId;
+}
 
 export class AdminController {
   /**
-   * General platform overview for Admin and Super Admin
+   * General platform overview scoped by schoolId for non-SUPER_ADMIN
    */
-  static getOverview = asyncHandler(async (_req: Request, res: Response) => {
+  static getOverview = asyncHandler(async (req: Request, res: Response) => {
+    const scopedSchoolId = req.user ? resolveTenantSchoolId(req.user) : null;
+    const userFilter = scopedSchoolId ? { schoolId: scopedSchoolId } : {};
+    const teacherFilter = scopedSchoolId ? { schoolId: scopedSchoolId } : {};
+    const sessionFilter = scopedSchoolId ? { schoolId: scopedSchoolId } : {};
+
     const [
       totalUsers,
       totalStudents,
-      totalTeachersInUsers,
       totalTeachers,
       totalSessions,
       availableSessions,
@@ -27,104 +37,51 @@ export class AdminController {
       recentSessions,
       allUsers,
     ] = await Promise.all([
-      User.countDocuments(),
-      User.countDocuments({ role: ROLES.STUDENT }),
-      User.countDocuments({ role: ROLES.TEACHER }),
-      Teacher.countDocuments(),
-      Session.countDocuments(),
-      Session.countDocuments({ status: SESSION_STATUS.AVAILABLE }),
-      Session.countDocuments({ status: SESSION_STATUS.BOOKED }),
-      Session.countDocuments({ status: SESSION_STATUS.COMPLETED }),
-      Session.find()
+      User.countDocuments(userFilter),
+      User.countDocuments({ ...userFilter, role: ROLES.STUDENT }),
+      Teacher.countDocuments(teacherFilter),
+      Session.countDocuments(sessionFilter),
+      Session.countDocuments({ ...sessionFilter, status: SESSION_STATUS.AVAILABLE }),
+      Session.countDocuments({ ...sessionFilter, status: SESSION_STATUS.BOOKED }),
+      Session.countDocuments({ ...sessionFilter, status: SESSION_STATUS.COMPLETED }),
+      Session.find(sessionFilter)
         .sort({ createdAt: -1 })
         .limit(20)
         .populate('teacherId')
         .populate('userId'),
-      User.find().sort({ createdAt: -1 }).select('-password'),
+      User.find(userFilter).sort({ createdAt: -1 }).select('-password'),
     ]);
 
-    const overview = {
-      metrics: {
-        totalUsers,
-        totalStudents,
-        totalTeachers,
-        totalSessions,
-        availableSessions,
-        bookedSessions,
-        completedSessions,
-      },
-      recentSessions,
-      users: allUsers,
-    };
-
     res.status(HTTP_STATUS.OK).json(
-      ApiResponse.success('Admin platform overview retrieved', overview)
-    );
-  });
-
-  /**
-   * Super Admin only: Provision a new Organization / School Admin
-   */
-  static createAdmin = asyncHandler(async (req: Request, res: Response) => {
-    const { fullName, email, phone, password, organization } = req.body;
-
-    if (!fullName || !email || !password || !organization) {
-      throw AppError.badRequest('Full name, email, password, and organization name are required');
-    }
-
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
-    if (existingUser) {
-      throw AppError.conflict(`User with email '${email}' already exists`);
-    }
-
-    const creatorUser = req.user?.userId ? await User.findById(req.user.userId) : null;
-
-    const newAdmin = await User.create({
-      fullName: fullName.trim(),
-      email: email.toLowerCase().trim(),
-      phone: phone?.trim() || '+919876543200',
-      password: password,
-      plainPassword: password,
-      role: ROLES.ADMIN,
-      organization: organization.trim(),
-      classGrade: 'School Administrator',
-      createdBy: req.user?.userId ? new Types.ObjectId(req.user.userId) : null,
-      createdByName: creatorUser?.fullName || 'Super Admin Platform Owner',
-      createdByRole: ROLES.SUPER_ADMIN,
-      accountStatus: 'ACTIVE',
-      isTrial: false,
-    });
-
-    // Send professional onboarding welcome email
-    await EmailService.sendWelcomeEmail({
-      fullName: newAdmin.fullName,
-      email: newAdmin.email,
-      phone: newAdmin.phone,
-      role: ROLES.ADMIN,
-      organization: newAdmin.organization || organization || 'General Organization',
-      temporaryPassword: password,
-      isTrial: false,
-    }).catch((err) => console.error('Failed to send admin welcome email:', err));
-
-    res.status(HTTP_STATUS.CREATED).json(
-      ApiResponse.success(`Admin '${newAdmin.fullName}' provisioned for organization '${organization}'`, {
-        _id: newAdmin._id,
-        fullName: newAdmin.fullName,
-        email: newAdmin.email,
-        phone: newAdmin.phone,
-        role: newAdmin.role,
-        organization: newAdmin.organization,
-        plainPassword: newAdmin.plainPassword,
-        createdAt: newAdmin.createdAt,
+      ApiResponse.success('Admin platform overview retrieved', {
+        metrics: {
+          totalUsers,
+          totalStudents,
+          totalTeachers,
+          totalSessions,
+          availableSessions,
+          bookedSessions,
+          completedSessions,
+        },
+        recentSessions,
+        users: allUsers,
       })
     );
   });
 
   /**
-   * Admin / Super Admin: Create a Teacher under their facility
+   * Super Admin or Principal: Provision an Organization / School Admin
+   * Non-SUPER_ADMIN callers are strictly locked to req.user.schoolId
    */
-  static createTeacher = asyncHandler(async (req: Request, res: Response) => {
-    const { fullName, email, phone, password, specialization, experienceYears, assignedClasses, organization } = req.body;
+  static createAdmin = asyncHandler(async (req: Request, res: Response) => {
+    const { fullName, email, phone, password, organization, schoolId: bodySchoolId } = req.body as {
+      fullName?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      organization?: string;
+      schoolId?: string;
+    };
 
     if (!fullName || !email || !password) {
       throw AppError.badRequest('Full name, email, and password are required');
@@ -135,65 +92,162 @@ export class AdminController {
       throw AppError.conflict(`User with email '${email}' already exists`);
     }
 
-    const creatorUser = req.user?.userId ? await User.findById(req.user.userId) : null;
-    const org = organization?.trim() || creatorUser?.organization || 'Delhi Public School (DPS Campus)';
+    const scopedSchoolId = resolveTenantSchoolId(req.user!, bodySchoolId);
+    let schoolDoc = scopedSchoolId ? await School.findById(scopedSchoolId) : null;
 
-    // 1. Create Teacher profile
-    const teacherProfile = await Teacher.create({
+    if (!schoolDoc && req.user!.role === ROLES.SUPER_ADMIN && organization?.trim()) {
+      schoolDoc = await School.findOne({ name: organization.trim() });
+      if (!schoolDoc) {
+        const cleanCode = organization.trim().replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() || 'SCH';
+        schoolDoc = await School.create({
+          name: organization.trim(),
+          code: `${cleanCode}${Date.now().toString().slice(-3)}`,
+          status: 'ACTIVE',
+          createdBy: new Types.ObjectId(req.user!.userId),
+        });
+      }
+    }
+
+    if (!schoolDoc) {
+      throw AppError.badRequest('Valid schoolId or organization name is required to provision a School Admin');
+    }
+
+    const newAdmin = await User.create({
       fullName: fullName.trim(),
       email: email.toLowerCase().trim(),
-      phone: phone?.trim() || '+919876543210',
-      specialization: specialization?.trim() || 'General Studies & Science',
-      experience: Number(experienceYears) || 5,
-      organization: org,
-      assignedClasses: Array.isArray(assignedClasses) && assignedClasses.length > 0 ? assignedClasses : ['Class 10-A', 'Class 12-A'],
-      createdBy: req.user?.userId ? new Types.ObjectId(req.user.userId) : null,
-      createdByName: creatorUser?.fullName || 'School Administration',
-    });
-
-    // 2. Create User account for authentication
-    const newUser = await User.create({
-      fullName: fullName.trim(),
-      email: email.toLowerCase().trim(),
-      phone: phone?.trim() || '+919876543210',
-      password: password,
+      phone: phone?.trim() || '+919876543200',
+      password,
       plainPassword: password,
-      role: ROLES.TEACHER,
-      teacherId: teacherProfile._id,
-      organization: org,
-      classGrade: 'Faculty Instructor',
-      createdBy: req.user?.userId ? new Types.ObjectId(req.user.userId) : null,
-      createdByName: creatorUser?.fullName || 'School Administration',
-      createdByRole: creatorUser?.role || ROLES.ADMIN,
+      role: ROLES.ADMIN,
+      schoolId: schoolDoc._id,
+      organization: schoolDoc.name,
+      classGrade: 'School Administrator',
+      createdBy: new Types.ObjectId(req.user!.userId),
+      createdByName: req.user!.fullName,
+      createdByRole: req.user!.role,
       accountStatus: 'ACTIVE',
       isTrial: false,
     });
 
-    // Send professional onboarding welcome email
+    await EmailService.sendWelcomeEmail({
+      fullName: newAdmin.fullName,
+      email: newAdmin.email,
+      phone: newAdmin.phone,
+      role: ROLES.ADMIN,
+      organization: schoolDoc.name,
+      temporaryPassword: password,
+      isTrial: false,
+    }).catch((err: unknown) => console.error('Failed to send admin welcome email:', err));
+
+    res.status(HTTP_STATUS.CREATED).json(
+      ApiResponse.success(`Admin '${newAdmin.fullName}' provisioned for '${schoolDoc.name}'`, {
+        _id: newAdmin._id,
+        fullName: newAdmin.fullName,
+        email: newAdmin.email,
+        phone: newAdmin.phone,
+        role: newAdmin.role,
+        schoolId: newAdmin.schoolId,
+        organization: newAdmin.organization,
+        plainPassword: newAdmin.plainPassword,
+        createdAt: newAdmin.createdAt,
+      })
+    );
+  });
+
+  /**
+   * Principal / Admin / Super Admin: Create a Teacher strictly under tenant schoolId
+   */
+  static createTeacher = asyncHandler(async (req: Request, res: Response) => {
+    const {
+      fullName,
+      email,
+      phone,
+      password,
+      specialization,
+      experienceYears,
+      assignedClasses,
+      schoolId: bodySchoolId,
+    } = req.body as {
+      fullName?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      specialization?: string;
+      experienceYears?: number;
+      assignedClasses?: string[];
+      schoolId?: string;
+    };
+
+    if (!fullName || !email || !password) {
+      throw AppError.badRequest('Full name, email, and password are required');
+    }
+
+    const existingUser = await User.findOne({ email: email.toLowerCase() });
+    if (existingUser) {
+      throw AppError.conflict(`User with email '${email}' already exists`);
+    }
+
+    const schoolId = requireTenantSchoolId(req.user!, bodySchoolId);
+    const school = await School.findById(schoolId);
+    if (!school) {
+      throw AppError.notFound('Target school tenant not found');
+    }
+
+    const teacherProfile = await Teacher.create({
+      fullName: fullName.trim(),
+      email: email.toLowerCase().trim(),
+      specialization: specialization?.trim() || 'General Studies & Science',
+      experience: Number(experienceYears) || 5,
+      schoolId: school._id,
+      organization: school.name,
+      assignedClasses: Array.isArray(assignedClasses) && assignedClasses.length > 0 ? assignedClasses : ['Class 10-A', 'Class 12-A'],
+      createdBy: new Types.ObjectId(req.user!.userId),
+      createdByName: req.user!.fullName,
+    });
+
+    const newUser = await User.create({
+      fullName: fullName.trim(),
+      email: email.toLowerCase().trim(),
+      phone: phone?.trim() || '+919876543210',
+      password,
+      plainPassword: password,
+      role: ROLES.TEACHER,
+      schoolId: school._id,
+      teacherId: teacherProfile._id,
+      organization: school.name,
+      classGrade: 'Faculty Instructor',
+      createdBy: new Types.ObjectId(req.user!.userId),
+      createdByName: req.user!.fullName,
+      createdByRole: req.user!.role,
+      accountStatus: 'ACTIVE',
+      isTrial: false,
+    });
+
     await EmailService.sendWelcomeEmail({
       fullName: newUser.fullName,
       email: newUser.email,
       phone: newUser.phone,
       role: ROLES.TEACHER,
-      organization: newUser.organization || org || 'General Organization',
+      organization: school.name,
       temporaryPassword: password,
       isTrial: false,
-    }).catch((err) => console.error('Failed to send teacher welcome email:', err));
+    }).catch((err: unknown) => console.error('Failed to send teacher welcome email:', err));
 
-    // Trigger Notification for the new Teacher
     NotificationService.notifyTeacherForAdminUpdate({
+      schoolId: school._id,
       teacherUserId: newUser._id.toString(),
-      adminName: creatorUser?.fullName || 'School Administration',
-      adminUserId: req.user?.userId,
-      adminRole: creatorUser?.role || 'ADMIN',
+      adminName: req.user!.fullName,
+      adminUserId: req.user!.userId,
+      adminRole: req.user!.role,
       title: 'Faculty Account Provisioned',
-      message: `Your faculty profile for "${teacherProfile.specialization}" was provisioned by ${creatorUser?.fullName || 'Administration'}. You can now publish teaching availability slots and upload course materials.`,
+      message: `Your faculty profile for "${teacherProfile.specialization}" was provisioned by ${req.user!.fullName}.`,
       targetTab: 'schedule',
-    }).catch((err) => console.error('Failed to dispatch teacher provision notification:', err));
+    }).catch((err: unknown) => console.error('Failed to dispatch teacher provision notification:', err));
 
     res.status(HTTP_STATUS.CREATED).json(
-      ApiResponse.success(`Teacher '${newUser.fullName}' created successfully under facility '${org}'`, {
+      ApiResponse.success(`Teacher '${newUser.fullName}' created successfully under '${school.name}'`, {
         _id: newUser._id,
+        schoolId: newUser.schoolId,
         teacherId: teacherProfile._id,
         fullName: newUser.fullName,
         email: newUser.email,
@@ -209,10 +263,24 @@ export class AdminController {
   });
 
   /**
-   * Teacher / Admin / Super Admin: Create an enrolled Student under their facility/class
+   * Teacher / Admin / Principal / Super Admin: Create an enrolled Student under tenant schoolId
    */
   static createStudent = asyncHandler(async (req: Request, res: Response) => {
-    const { fullName, email, phone, password, classGrade, organization } = req.body;
+    const {
+      fullName,
+      email,
+      phone,
+      password,
+      classGrade,
+      schoolId: bodySchoolId,
+    } = req.body as {
+      fullName?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      classGrade?: string;
+      schoolId?: string;
+    };
 
     if (!fullName || !email || !password) {
       throw AppError.badRequest('Full name, email, and password are required');
@@ -223,53 +291,58 @@ export class AdminController {
       throw AppError.conflict(`User with email '${email}' already exists`);
     }
 
-    const creatorUser = req.user?.userId ? await User.findById(req.user.userId) : null;
-    const org = organization?.trim() || creatorUser?.organization || 'Delhi Public School (DPS Campus)';
+    const schoolId = requireTenantSchoolId(req.user!, bodySchoolId);
+    const school = await School.findById(schoolId);
+    if (!school) {
+      throw AppError.notFound('Target school tenant not found');
+    }
+
     const grade = classGrade?.trim() || 'Class 12-A';
 
     const newUser = await User.create({
       fullName: fullName.trim(),
       email: email.toLowerCase().trim(),
       phone: phone?.trim() || '+919876543210',
-      password: password,
+      password,
       plainPassword: password,
       role: ROLES.STUDENT,
-      organization: org,
+      schoolId: school._id,
+      organization: school.name,
       classGrade: grade,
-      createdBy: req.user?.userId ? new Types.ObjectId(req.user.userId) : null,
-      createdByName: creatorUser?.fullName || 'Faculty Mentor',
-      createdByRole: creatorUser?.role || ROLES.TEACHER,
+      createdBy: new Types.ObjectId(req.user!.userId),
+      createdByName: req.user!.fullName,
+      createdByRole: req.user!.role,
       accountStatus: 'ACTIVE',
       isTrial: false,
     });
 
-    // Send professional onboarding welcome email
     await EmailService.sendWelcomeEmail({
       fullName: newUser.fullName,
       email: newUser.email,
       phone: newUser.phone,
       role: ROLES.STUDENT,
-      organization: newUser.organization || org || 'General Organization',
+      organization: school.name,
       classGrade: grade,
       temporaryPassword: password,
       isTrial: false,
-    }).catch((err) => console.error('Failed to send student welcome email:', err));
+    }).catch((err: unknown) => console.error('Failed to send student welcome email:', err));
 
-    // Welcome Notification for Student
     NotificationService.createNotification({
+      schoolId: school._id,
       recipientId: newUser._id,
-      senderId: req.user?.userId,
-      senderName: `${creatorUser?.fullName || 'Faculty Mentor'} (${creatorUser?.role || 'TEACHER'})`,
-      senderRole: creatorUser?.role || 'TEACHER',
-      title: '🎓 Welcome to Mentora Learning Platform',
-      message: `Your student profile for ${grade} at ${org} was officially enrolled by ${creatorUser?.fullName}. You can now book mentoring sessions and access study materials.`,
+      senderId: req.user!.userId,
+      senderName: `${req.user!.fullName} (${req.user!.role})`,
+      senderRole: req.user!.role,
+      title: 'Welcome to Mentora Learning Platform',
+      message: `Your student profile for ${grade} at ${school.name} was enrolled by ${req.user!.fullName}.`,
       type: 'SYSTEM',
       targetTab: 'available',
-    }).catch((err) => console.error('Failed to dispatch student welcome notification:', err));
+    }).catch((err: unknown) => console.error('Failed to dispatch student welcome notification:', err));
 
     res.status(HTTP_STATUS.CREATED).json(
-      ApiResponse.success(`Enrolled student '${newUser.fullName}' created under ${creatorUser?.fullName || 'Faculty'}`, {
+      ApiResponse.success(`Enrolled student '${newUser.fullName}' created under '${school.name}'`, {
         _id: newUser._id,
+        schoolId: newUser.schoolId,
         fullName: newUser.fullName,
         email: newUser.email,
         phone: newUser.phone,
@@ -284,16 +357,9 @@ export class AdminController {
     );
   });
 
-  /**
-   * Super Admin Activity Logs Module:
-   * View all accounts with passwords (for direct verification/support), online/offline status,
-   * login/logout/active timestamps, trial status (including remaining time or expired/deleted),
-   * and allow one-click direct login without logging activity.
-   */
   static getActivityLogs = asyncHandler(async (req: Request, res: Response) => {
     const { status, search } = req.query;
-
-    const query: Record<string, any> = {};
+    const query: FilterQuery<IUser> = {};
 
     if (status === 'online') {
       query.isOnline = true;
@@ -316,16 +382,17 @@ export class AdminController {
       ];
     }
 
-    const allUsers = await User.find(query).sort({ createdAt: -1 });
-
-    const totalAccounts = await User.countDocuments();
-    const onlineAccounts = await User.countDocuments({ isOnline: true });
-    const trialAccounts = await User.countDocuments({ isTrial: true });
-    const deletedOrExpiredAccounts = await User.countDocuments({ accountStatus: { $in: ['DELETED', 'EXPIRED'] } });
-    const activeAccounts = await User.countDocuments({ accountStatus: 'ACTIVE' });
+    const [allUsers, totalAccounts, onlineAccounts, trialAccounts, deletedOrExpiredAccounts, activeAccounts] =
+      await Promise.all([
+        User.find(query).sort({ createdAt: -1 }),
+        User.countDocuments(),
+        User.countDocuments({ isOnline: true }),
+        User.countDocuments({ isTrial: true }),
+        User.countDocuments({ accountStatus: { $in: ['DELETED', 'EXPIRED'] } }),
+        User.countDocuments({ accountStatus: 'ACTIVE' }),
+      ]);
 
     const logs = allUsers.map((u) => {
-      // Calculate remaining trial time if trial user
       let trialRemainingHours: number | null = null;
       if (u.isTrial && u.trialExpiresAt) {
         const diff = new Date(u.trialExpiresAt).getTime() - Date.now();
@@ -334,6 +401,7 @@ export class AdminController {
 
       return {
         _id: u._id,
+        schoolId: u.schoolId || null,
         fullName: u.fullName,
         email: u.email,
         phone: u.phone,
@@ -370,23 +438,16 @@ export class AdminController {
     );
   });
 
-  /**
-   * Super Admin Overview: Full hierarchy of Admins, Organizations, Teachers & Students
-   */
   static getSuperOverview = asyncHandler(async (_req: Request, res: Response) => {
-    const [
-      admins,
-      teachers,
-      students,
-      sessions,
-    ] = await Promise.all([
+    const [schools, principals, admins, teachers, students, sessions] = await Promise.all([
+      School.find().populate('principalId', 'fullName email').sort({ createdAt: -1 }),
+      User.find({ role: ROLES.PRINCIPAL }).select('-password').sort({ createdAt: -1 }),
       User.find({ role: ROLES.ADMIN }).select('-password').sort({ createdAt: -1 }),
       Teacher.find().sort({ createdAt: -1 }),
       User.find({ role: ROLES.STUDENT }).select('-password').sort({ createdAt: -1 }),
       Session.find().populate('teacherId').populate('userId').sort({ createdAt: -1 }).limit(15),
     ]);
 
-    // Aggregate unique organizations
     const orgMap: Record<string, { name: string; adminsCount: number; teachersCount: number; studentsCount: number }> = {};
 
     admins.forEach((a) => {
@@ -394,62 +455,62 @@ export class AdminController {
       if (!orgMap[org]) orgMap[org] = { name: org, adminsCount: 0, teachersCount: 0, studentsCount: 0 };
       orgMap[org].adminsCount += 1;
     });
-
     teachers.forEach((t) => {
       const org = t.organization || 'General';
       if (!orgMap[org]) orgMap[org] = { name: org, adminsCount: 0, teachersCount: 0, studentsCount: 0 };
       orgMap[org].teachersCount += 1;
     });
-
     students.forEach((s) => {
       const org = s.organization || 'General';
       if (!orgMap[org]) orgMap[org] = { name: org, adminsCount: 0, teachersCount: 0, studentsCount: 0 };
       orgMap[org].studentsCount += 1;
     });
 
-    const data = {
-      metrics: {
-        totalAdmins: admins.length,
-        totalOrganizations: Object.keys(orgMap).length,
-        totalTeachers: teachers.length,
-        totalStudents: students.length,
-        totalSessions: sessions.length,
-      },
-      admins,
-      organizations: Object.values(orgMap),
-      teachers,
-      students,
-      recentSessions: sessions,
-    };
-
     res.status(HTTP_STATUS.OK).json(
-      ApiResponse.success('Super Admin hierarchy overview retrieved', data)
+      ApiResponse.success('Super Admin hierarchy overview retrieved', {
+        metrics: {
+          totalSchools: schools.length,
+          totalPrincipals: principals.length,
+          totalAdmins: admins.length,
+          totalOrganizations: Object.keys(orgMap).length,
+          totalTeachers: teachers.length,
+          totalStudents: students.length,
+          totalSessions: sessions.length,
+        },
+        schools,
+        principals,
+        admins,
+        organizations: Object.values(orgMap),
+        teachers,
+        students,
+        recentSessions: sessions,
+      })
     );
   });
 
-  /**
-   * Organization / School Admin Overview: Filtered by the Admin's organization
-   */
   static getSchoolOverview = asyncHandler(async (req: Request, res: Response) => {
-    // If Admin, get their organization, or default
-    const adminOrg = req.user ? (await User.findById(req.user.userId))?.organization : null;
-    const orgFilter = adminOrg || 'Delhi Public School (DPS Campus)';
+    const schoolId = requireTenantSchoolId(
+      req.user!,
+      typeof req.query.schoolId === 'string' ? req.query.schoolId : undefined
+    );
 
-    const [
-      teachers,
-      students,
-      allSessions,
-    ] = await Promise.all([
-      Teacher.find({ organization: orgFilter }).sort({ createdAt: -1 }),
-      User.find({ role: ROLES.STUDENT, organization: orgFilter }).select('-password').sort({ createdAt: -1 }),
-      Session.find().populate('teacherId').populate('userId').sort({ createdAt: -1 }),
+    const [school, teachers, students, allSessions] = await Promise.all([
+      School.findById(schoolId),
+      Teacher.find({ schoolId }).sort({ createdAt: -1 }),
+      User.find({ role: ROLES.STUDENT, schoolId }).select('-password').sort({ createdAt: -1 }),
+      Session.find({ schoolId }).populate('teacherId').populate('userId').sort({ createdAt: -1 }),
     ]);
 
-    // Filter sessions belonging to teachers in this school
     const teacherIds = new Set(teachers.map((t) => t._id.toString()));
-    const schoolSessions = allSessions.filter((s) => s.teacherId && teacherIds.has((s.teacherId as any)._id?.toString() || s.teacherId.toString()));
+    const schoolSessions = allSessions.filter((s) => {
+      const populated = s.teacherId as unknown as PopulatedTeacherId | Types.ObjectId | null;
+      const tid =
+        populated && typeof populated === 'object' && '_id' in populated && populated._id
+          ? populated._id.toString()
+          : populated?.toString();
+      return Boolean(tid && teacherIds.has(tid));
+    });
 
-    // Distinct classes
     const classSet = new Set<string>();
     students.forEach((s) => {
       if (s.classGrade) classSet.add(s.classGrade);
@@ -458,22 +519,21 @@ export class AdminController {
       t.assignedClasses?.forEach((c) => classSet.add(c));
     });
 
-    const data = {
-      organizationName: orgFilter,
-      metrics: {
-        totalTeachers: teachers.length,
-        totalStudents: students.length,
-        totalClasses: classSet.size || 2,
-        totalSessions: schoolSessions.length,
-      },
-      classes: Array.from(classSet),
-      teachers,
-      students,
-      sessions: schoolSessions.slice(0, 15),
-    };
-
     res.status(HTTP_STATUS.OK).json(
-      ApiResponse.success('School / Organization overview retrieved', data)
+      ApiResponse.success('School / Organization overview retrieved', {
+        schoolId,
+        organizationName: school?.name || 'School Campus',
+        metrics: {
+          totalTeachers: teachers.length,
+          totalStudents: students.length,
+          totalClasses: classSet.size || 2,
+          totalSessions: schoolSessions.length,
+        },
+        classes: Array.from(classSet),
+        teachers,
+        students,
+        sessions: schoolSessions.slice(0, 15),
+      })
     );
   });
 }

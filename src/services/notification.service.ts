@@ -1,14 +1,19 @@
-import { Types } from 'mongoose';
-import { Notification, INotification, NotificationType } from '../models/notification.model.js';
-import { User } from '../models/user.model.js';
+import { FilterQuery, Types } from 'mongoose';
+import { Notification, NotificationType } from '../models/notification.model.js';
+import { User, IUser } from '../models/user.model.js';
 import { Session } from '../models/session.model.js';
-import { Teacher } from '../models/teacher.model.js';
 import { ROLES } from '../constants/index.js';
 
+interface PopulatedTeacherRef {
+  _id: Types.ObjectId;
+  fullName?: string;
+  email?: string;
+  specialization?: string;
+  organization?: string;
+  schoolId?: Types.ObjectId | null;
+}
+
 export class NotificationService {
-  /**
-   * Get all notifications for a specific user
-   */
   static async getUserNotifications(userId: string, limit = 30) {
     if (!Types.ObjectId.isValid(userId)) {
       return { notifications: [], unreadCount: 0 };
@@ -30,15 +35,12 @@ export class NotificationService {
     };
   }
 
-  /**
-   * Mark a single notification as read
-   */
   static async markAsRead(notificationId: string, userId: string) {
     if (!Types.ObjectId.isValid(notificationId)) {
       return null;
     }
 
-    const notification = await Notification.findOneAndUpdate(
+    return Notification.findOneAndUpdate(
       {
         _id: new Types.ObjectId(notificationId),
         recipientId: new Types.ObjectId(userId),
@@ -51,13 +53,8 @@ export class NotificationService {
       },
       { new: true }
     );
-
-    return notification;
   }
 
-  /**
-   * Mark all notifications for a user as read
-   */
   static async markAllAsRead(userId: string) {
     if (!Types.ObjectId.isValid(userId)) {
       return { modifiedCount: 0 };
@@ -79,10 +76,8 @@ export class NotificationService {
     return { modifiedCount: result.modifiedCount };
   }
 
-  /**
-   * Low-level helper to create and persist a notification
-   */
   static async createNotification(data: {
+    schoolId?: Types.ObjectId | string | null;
     recipientId: Types.ObjectId | string;
     senderId?: Types.ObjectId | string | null;
     senderName?: string;
@@ -93,10 +88,11 @@ export class NotificationService {
     relatedSessionId?: Types.ObjectId | string | null;
     relatedResourceType?: 'notes' | 'video' | 'document' | 'session' | 'teacher' | null;
     targetTab?: string | null;
-    metadata?: Record<string, any>;
+    metadata?: Record<string, unknown>;
   }) {
     try {
-      const notification = await Notification.create({
+      return await Notification.create({
+        schoolId: data.schoolId ? new Types.ObjectId(data.schoolId) : null,
         recipientId: new Types.ObjectId(data.recipientId),
         senderId: data.senderId ? new Types.ObjectId(data.senderId) : null,
         senderName: data.senderName || 'System Notification',
@@ -110,17 +106,12 @@ export class NotificationService {
         metadata: data.metadata || {},
         isRead: false,
       });
-      return notification;
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('[NotificationService Error] Failed to create notification:', err);
       return null;
     }
   }
 
-  /**
-   * Flow 1: When a Teacher posts/uploads lecture notes, videos, or subject documents,
-   * notify all relevant students under their organization / enrolled in the session.
-   */
   static async notifyStudentsForTeacherUpload(params: {
     sessionId: string;
     resourceType: 'notes' | 'video' | 'document';
@@ -132,10 +123,10 @@ export class NotificationService {
       const session = await Session.findById(params.sessionId).populate('teacherId');
       if (!session) return;
 
-      const teacherObj: any = session.teacherId;
+      const teacherObj = session.teacherId as unknown as PopulatedTeacherRef | null;
       const teacherName = params.authorName || teacherObj?.fullName || 'Assigned Mentor';
       const specialization = teacherObj?.specialization || 'Course';
-      const org = teacherObj?.organization;
+      const schoolId = session.schoolId || teacherObj?.schoolId || null;
 
       let icon = '📝';
       let typeLabel = 'Lecture Notes';
@@ -154,16 +145,15 @@ export class NotificationService {
       const notifTitle = `${icon} New ${typeLabel}: ${params.resourceTitle}`;
       const notifMessage = `Mentor ${teacherName} uploaded new ${typeLabel.toLowerCase()} for "${specialization}". Click to access in-app study materials.`;
 
-      // Target students: if session is booked by a student, definitely notify them!
-      // Also notify active students in the same organization / general student pool.
-      const studentQuery: any = { role: ROLES.STUDENT, accountStatus: 'ACTIVE' };
-      if (org) {
-        studentQuery.$or = [{ organization: org }, { organization: 'Self-Registered Web Trial' }];
+      const studentQuery: FilterQuery<IUser> = { role: ROLES.STUDENT, accountStatus: 'ACTIVE' };
+      if (schoolId) {
+        studentQuery.schoolId = schoolId;
       }
 
       const targetStudents = await User.find(studentQuery).limit(50).select('_id fullName email');
 
       const notificationsToInsert = targetStudents.map((st) => ({
+        schoolId,
         recipientId: st._id,
         senderId: params.authorUserId ? new Types.ObjectId(params.authorUserId) : null,
         senderName: `${teacherName} (Teacher)`,
@@ -185,16 +175,13 @@ export class NotificationService {
       if (notificationsToInsert.length > 0) {
         await Notification.insertMany(notificationsToInsert);
       }
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('[NotificationService Error] notifyStudentsForTeacherUpload failed:', err);
     }
   }
 
-  /**
-   * Flow 2: When an Admin creates, edits, or assigns updates to a particular Teacher,
-   * notify that teacher immediately.
-   */
   static async notifyTeacherForAdminUpdate(params: {
+    schoolId?: Types.ObjectId | string | null;
     teacherUserId: string;
     adminName: string;
     adminUserId?: string;
@@ -202,10 +189,11 @@ export class NotificationService {
     title: string;
     message: string;
     targetTab?: string;
-    metadata?: Record<string, any>;
+    metadata?: Record<string, unknown>;
   }) {
     try {
       return await this.createNotification({
+        schoolId: params.schoolId,
         recipientId: params.teacherUserId,
         senderId: params.adminUserId,
         senderName: `${params.adminName} (Administration)`,
@@ -216,34 +204,32 @@ export class NotificationService {
         targetTab: params.targetTab || 'schedule',
         metadata: params.metadata || {},
       });
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('[NotificationService Error] notifyTeacherForAdminUpdate failed:', err);
       return null;
     }
   }
 
-  /**
-   * Flow 3: When a session is booked, notify both the Teacher and the Student
-   */
   static async notifyForSessionBooking(sessionId: string, studentUserId: string) {
     try {
       const session = await Session.findById(sessionId).populate('teacherId');
       const student = await User.findById(studentUserId);
       if (!session || !student) return;
 
-      const teacherObj: any = session.teacherId;
+      const teacherObj = session.teacherId as unknown as PopulatedTeacherRef | null;
       const teacherName = teacherObj?.fullName || 'Assigned Mentor';
+      const schoolId = session.schoolId || student.schoolId || null;
 
-      // 1. Notify Teacher
       const teacherUser = await User.findOne({
         $or: [
-          { teacherId: teacherObj?._id },
-          { email: teacherObj?.email },
+          ...(teacherObj?._id ? [{ teacherId: teacherObj._id }] : []),
+          ...(teacherObj?.email ? [{ email: teacherObj.email }] : []),
         ],
       });
 
       if (teacherUser) {
         await this.createNotification({
+          schoolId,
           recipientId: teacherUser._id,
           senderId: student._id,
           senderName: `${student.fullName} (Student)`,
@@ -256,8 +242,8 @@ export class NotificationService {
         });
       }
 
-      // 2. Notify Student
       await this.createNotification({
+        schoolId,
         recipientId: student._id,
         senderId: teacherUser?._id || null,
         senderName: `${teacherName} (Teacher)`,
@@ -268,23 +254,21 @@ export class NotificationService {
         relatedSessionId: session._id,
         targetTab: 'available',
       });
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('[NotificationService Error] notifyForSessionBooking failed:', err);
     }
   }
 
-  /**
-   * Flow 4: When a session is completed, notify the student
-   */
   static async notifyStudentForSessionCompletion(sessionId: string) {
     try {
       const session = await Session.findById(sessionId).populate('teacherId');
       if (!session || !session.userId) return;
 
-      const teacherObj: any = session.teacherId;
+      const teacherObj = session.teacherId as unknown as PopulatedTeacherRef | null;
       const teacherName = teacherObj?.fullName || 'Mentor';
 
       await this.createNotification({
+        schoolId: session.schoolId || null,
         recipientId: session.userId,
         senderName: `${teacherName} (Teacher)`,
         senderRole: 'TEACHER',
@@ -294,7 +278,7 @@ export class NotificationService {
         relatedSessionId: session._id,
         targetTab: 'schedule',
       });
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('[NotificationService Error] notifyStudentForSessionCompletion failed:', err);
     }
   }
