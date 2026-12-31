@@ -9,7 +9,10 @@ export interface IUser extends Document {
   password?: string;
   plainPassword?: string;
   role: Role;
+  schoolId?: Types.ObjectId | null;
   teacherId?: Types.ObjectId | null;
+  classroomId?: Types.ObjectId | null;
+  studentIds?: Types.ObjectId[];
   organization?: string;
   classGrade?: string;
   currentSessionId?: string | null;
@@ -69,15 +72,31 @@ const userSchema = new Schema<IUser>(
       type: String,
       enum: {
         values: Object.values(ROLES),
-        message: 'Role must be STUDENT, TEACHER, ADMIN, or SUPER_ADMIN',
+        message: 'Role must be SUPER_ADMIN, PRINCIPAL, ADMIN, TEACHER, STUDENT, or PARENT',
       },
       default: ROLES.STUDENT,
+      index: true,
+    },
+    schoolId: {
+      type: Schema.Types.ObjectId,
+      ref: 'School',
+      default: null,
       index: true,
     },
     teacherId: {
       type: Schema.Types.ObjectId,
       ref: 'Teacher',
       default: null,
+    },
+    classroomId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Classroom',
+      default: null,
+      index: true,
+    },
+    studentIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+      default: [],
     },
     organization: {
       type: String,

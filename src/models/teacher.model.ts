@@ -5,6 +5,7 @@ export interface ITeacher extends Document {
   email: string;
   specialization: string;
   experience: number;
+  schoolId?: Types.ObjectId | null;
   organization?: string;
   assignedClasses?: string[];
   createdBy?: Types.ObjectId | null;
@@ -38,6 +39,12 @@ const teacherSchema = new Schema<ITeacher>(
       type: Number,
       required: [true, 'Experience in years is required'],
       min: [0, 'Experience cannot be negative'],
+    },
+    schoolId: {
+      type: Schema.Types.ObjectId,
+      ref: 'School',
+      default: null,
+      index: true,
     },
     organization: {
       type: String,
