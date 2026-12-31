@@ -1,6 +1,7 @@
 import { OAuth2Client } from 'google-auth-library';
+import { Types } from 'mongoose';
 import { User, IUser } from '../models/user.model.js';
-import { Teacher } from '../models/teacher.model.js';
+import { School } from '../models/school.model.js';
 import { AppError } from '../errors/app-error.js';
 import { GoogleLoginInput, LoginInput, RegisterInput } from '../schemas/auth.schema.js';
 import { signAccessToken } from '../utils/token.js';
@@ -13,6 +14,26 @@ interface GoogleUserProfile {
   email: string;
   fullName: string;
   avatar: string | null;
+}
+
+async function resolveSchoolForOrg(orgName: string): Promise<{ schoolId: Types.ObjectId; schoolName: string }> {
+  const trimmed = orgName.trim() || 'Delhi Public School (DPS Campus)';
+  let school = await School.findOne({ name: trimmed });
+  if (!school) {
+    school = await School.findOne({ name: 'Delhi Public School (DPS Campus)' });
+  }
+  if (!school) {
+    const code = trimmed
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .slice(0, 8)
+      .toUpperCase() || 'DPSMAIN';
+    school = await School.create({
+      name: trimmed,
+      code: `${code}${Date.now().toString().slice(-3)}`,
+      status: 'ACTIVE',
+    });
+  }
+  return { schoolId: school._id, schoolName: school.name };
 }
 
 export class AuthService {
@@ -50,6 +71,7 @@ export class AuthService {
       email: user.email,
       fullName: user.fullName,
       role: user.role,
+      schoolId: user.schoolId ? user.schoolId.toString() : null,
       teacherId: user.teacherId ? user.teacherId.toString() : null,
       sessionId: sessionId || undefined,
     };
@@ -64,7 +86,9 @@ export class AuthService {
         email: user.email,
         phone: user.phone,
         role: user.role,
-        teacherId: user.teacherId,
+        schoolId: user.schoolId || null,
+        teacherId: user.teacherId || null,
+        studentIds: user.studentIds || [],
         organization: user.organization,
         classGrade: user.classGrade,
         avatar: user.avatar || null,
@@ -107,7 +131,7 @@ export class AuthService {
           fullName: payload.name?.trim() || payload.email.split('@')[0],
           avatar: payload.picture || null,
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof AppError) throw err;
         throw AppError.unauthorized('Invalid or expired Google ID token');
       }
@@ -160,7 +184,7 @@ export class AuthService {
           fullName: profile.name?.trim() || profile.email.split('@')[0],
           avatar: profile.picture || null,
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof AppError) throw err;
         throw AppError.unauthorized('Google authentication verification failed');
       }
@@ -213,6 +237,7 @@ export class AuthService {
       googleProfile.fullName.length >= 2
         ? googleProfile.fullName.slice(0, 100)
         : 'Mentora Student';
+    const { schoolId, schoolName } = await resolveSchoolForOrg('Delhi Public School (DPS Campus)');
 
     user = await User.create({
       fullName: safeFullName,
@@ -220,8 +245,9 @@ export class AuthService {
       phone: '',
       plainPassword: 'Signed in via Google OAuth',
       role: ROLES.STUDENT,
+      schoolId,
       teacherId: null,
-      organization: 'Delhi Public School (DPS Campus)',
+      organization: schoolName,
       classGrade: 'Class 12-A',
       googleId: googleProfile.googleId,
       avatar: googleProfile.avatar,
@@ -238,7 +264,7 @@ export class AuthService {
       email: user.email,
       phone: user.phone || 'Not provided (Google OAuth)',
       role: 'STUDENT',
-      organization: user.organization || 'Delhi Public School (DPS Campus)',
+      organization: schoolName,
       classGrade: user.classGrade,
       temporaryPassword: 'Signed in via Google OAuth',
       isTrial: true,
@@ -257,33 +283,7 @@ export class AuthService {
       throw AppError.notFound('Target account not found');
     }
 
-    const tokenPayload = {
-      userId: user._id.toString(),
-      email: user.email,
-      fullName: user.fullName,
-      role: user.role,
-      teacherId: user.teacherId ? user.teacherId.toString() : null,
-      sessionId: user.currentSessionId || undefined,
-    };
-
-    const accessToken = signAccessToken(tokenPayload);
-
-    return {
-      accessToken,
-      user: {
-        _id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-        teacherId: user.teacherId,
-        organization: user.organization,
-        classGrade: user.classGrade,
-        isTrial: Boolean(user.isTrial),
-        trialExpiresAt: user.trialExpiresAt,
-        accountStatus: user.accountStatus,
-      },
-    };
+    return AuthService.issueUserSession(user, { isSuperAdminImpersonation: true });
   }
 
   /**
@@ -302,7 +302,8 @@ export class AuthService {
     }
 
     const orgName = input.organization?.trim() || 'Delhi Public School (DPS Campus)';
-    const trialExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours from now
+    const { schoolId, schoolName } = await resolveSchoolForOrg(orgName);
+    const trialExpiry = new Date(Date.now() + 72 * 60 * 60 * 1000);
 
     const newUser = await User.create({
       fullName: input.fullName,
@@ -311,62 +312,29 @@ export class AuthService {
       password: input.password,
       plainPassword: input.password,
       role: ROLES.STUDENT,
+      schoolId,
       teacherId: null,
-      organization: orgName,
+      organization: schoolName,
       classGrade: input.classGrade?.trim() || 'Class 12-A',
       isTrial: true,
       trialExpiresAt: trialExpiry,
       accountStatus: 'TRIAL',
       createdByName: 'Self-Registered (Public 72hr Trial)',
       createdByRole: 'STUDENT',
-      lastLoginAt: new Date(),
-      lastActiveAt: new Date(),
-      isOnline: true,
     });
 
-    const sessionId = Math.random().toString(36).substring(2) + Date.now().toString(36);
-    newUser.currentSessionId = sessionId;
-    await newUser.save();
-
-    // Send professional onboarding credentials email
     await EmailService.sendWelcomeEmail({
       fullName: newUser.fullName,
       email: newUser.email,
       phone: newUser.phone,
       role: 'STUDENT',
-      organization: orgName,
+      organization: schoolName,
       classGrade: newUser.classGrade,
       temporaryPassword: input.password,
       isTrial: true,
     });
 
-    const tokenPayload = {
-      userId: newUser._id.toString(),
-      email: newUser.email,
-      fullName: newUser.fullName,
-      role: newUser.role,
-      teacherId: null,
-      sessionId,
-    };
-
-    const accessToken = signAccessToken(tokenPayload);
-
-    return {
-      accessToken,
-      user: {
-        _id: newUser._id,
-        fullName: newUser.fullName,
-        email: newUser.email,
-        phone: newUser.phone,
-        role: newUser.role,
-        teacherId: newUser.teacherId,
-        organization: newUser.organization,
-        classGrade: newUser.classGrade,
-        isTrial: newUser.isTrial,
-        trialExpiresAt: newUser.trialExpiresAt,
-        accountStatus: newUser.accountStatus,
-      },
-    };
+    return AuthService.issueUserSession(newUser);
   }
 
   /**

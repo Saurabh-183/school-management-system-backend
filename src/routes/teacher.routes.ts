@@ -13,9 +13,9 @@ router.post(
   '/',
   optionalAuth,
   (req, _res, next) => {
-    if (req.user && req.user.role !== ROLES.ADMIN) {
+    if (req.user && !([ROLES.ADMIN, ROLES.PRINCIPAL, ROLES.SUPER_ADMIN] as string[]).includes(req.user.role)) {
       return next(
-        new AppError('Forbidden: Only platform Administrators can create new Teacher profiles.', 403)
+        new AppError('Forbidden: Only platform Administrators or Principals can create new Teacher profiles.', 403)
       );
     }
     next();

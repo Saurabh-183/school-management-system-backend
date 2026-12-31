@@ -1,11 +1,12 @@
-import { Types } from 'mongoose';
+import { PipelineStage, Types } from 'mongoose';
 import { Session, ISession } from '../models/session.model.js';
 import { Teacher } from '../models/teacher.model.js';
 import { User } from '../models/user.model.js';
 import { AppError } from '../errors/app-error.js';
-import { SESSION_STATUS } from '../constants/index.js';
+import { ROLES, SESSION_STATUS } from '../constants/index.js';
 import { CreateSessionInput } from '../schemas/session.schema.js';
 import { NotificationService } from './notification.service.js';
+import { TokenPayload } from '../utils/token.js';
 
 export class SessionService {
   /**
@@ -13,7 +14,7 @@ export class SessionService {
    * Create a new session for a teacher. Default status should be AVAILABLE.
    * Validate teacher exists and endTime is greater than startTime.
    */
-  static async createSession(data: CreateSessionInput): Promise<ISession> {
+  static async createSession(data: CreateSessionInput, actor?: TokenPayload): Promise<ISession> {
     const start = new Date(data.startTime);
     const end = new Date(data.endTime);
 
@@ -21,13 +22,20 @@ export class SessionService {
       throw AppError.badRequest('endTime must be greater than startTime');
     }
 
-    // Validate teacher exists
     const teacher = await Teacher.findById(data.teacherId);
     if (!teacher) {
       throw AppError.notFound(`Teacher not found with ID: ${data.teacherId}`);
     }
 
-    // Check for overlapping sessions for this teacher
+    if (actor && actor.role !== ROLES.SUPER_ADMIN) {
+      if (!actor.schoolId) {
+        throw AppError.forbidden('Tenant isolation error: Account is not assigned to a school');
+      }
+      if (teacher.schoolId && teacher.schoolId.toString() !== actor.schoolId) {
+        throw AppError.forbidden('Cannot schedule a session for a teacher in another school');
+      }
+    }
+
     const overlappingSession = await Session.findOne({
       teacherId: new Types.ObjectId(data.teacherId),
       $or: [
@@ -41,7 +49,12 @@ export class SessionService {
       );
     }
 
+    const resolvedSchoolId =
+      teacher.schoolId ||
+      (actor?.schoolId && Types.ObjectId.isValid(actor.schoolId) ? new Types.ObjectId(actor.schoolId) : null);
+
     const session = await Session.create({
+      schoolId: resolvedSchoolId,
       teacherId: new Types.ObjectId(data.teacherId),
       startTime: start,
       endTime: end,
@@ -55,12 +68,11 @@ export class SessionService {
 
   /**
    * API 3 - Available Sessions for Booking
-   * Return all AVAILABLE sessions for the supplied date with pagination and debounced search support.
-   * Mandatory: Implemented using MongoDB Aggregation Pipeline.
+   * Implemented using MongoDB Aggregation Pipeline.
    */
   static async getAvailableSessions(
     dateTimestamp: string,
-    options?: { page?: number; limit?: number; search?: string }
+    options?: { page?: number; limit?: number; search?: string; schoolId?: string | null }
   ) {
     let parsedDate: Date;
     if (/^\d+$/.test(dateTimestamp)) {
@@ -74,7 +86,6 @@ export class SessionService {
       throw AppError.badRequest('Invalid date timestamp provided');
     }
 
-    // Calculate start and end of day in UTC
     const startOfDayUTC = new Date(Date.UTC(
       parsedDate.getUTCFullYear(),
       parsedDate.getUTCMonth(),
@@ -93,17 +104,20 @@ export class SessionService {
     const skip = (page - 1) * limit;
     const search = options?.search?.trim();
 
-    // MongoDB Aggregation Pipeline Stages
-    const pipeline: any[] = [
-      // Stage 1: Match sessions with status AVAILABLE within the given day
+    const initialMatch: Record<string, unknown> = {
+      status: SESSION_STATUS.AVAILABLE,
+      startTime: {
+        $gte: startOfDayUTC,
+        $lte: endOfDayUTC,
+      },
+    };
+    if (options?.schoolId && Types.ObjectId.isValid(options.schoolId)) {
+      initialMatch.schoolId = new Types.ObjectId(options.schoolId);
+    }
+
+    const pipeline: PipelineStage[] = [
       {
-        $match: {
-          status: SESSION_STATUS.AVAILABLE,
-          startTime: {
-            $gte: startOfDayUTC,
-            $lte: endOfDayUTC,
-          },
-        },
+        $match: initialMatch,
       },
       // Stage 2: Join teacher details
       {

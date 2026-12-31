@@ -14,11 +14,12 @@ export class UserController {
   static createUser = asyncHandler(async (req: Request, res: Response) => {
     let creatorInfo;
     if (req.user) {
-      const creatorDoc = await User.findById(req.user.userId);
+      const creatorDoc = await User.findById(req.user.userId).select('organization schoolId');
       creatorInfo = {
         userId: req.user.userId,
         fullName: req.user.fullName,
         role: req.user.role,
+        schoolId: req.user.schoolId || (creatorDoc?.schoolId ? creatorDoc.schoolId.toString() : null),
         organization: creatorDoc?.organization,
       };
     }
@@ -42,16 +43,17 @@ export class UserController {
   });
 
   /**
-   * Helper: Get All Users with hierarchical RBAC creator isolation
+   * Helper: Get All Users with strict schoolId tenant isolation
    * GET /users
    */
   static getAllUsers = asyncHandler(async (req: Request, res: Response) => {
     let filterUser;
     if (req.user) {
-      const uDoc = await User.findById(req.user.userId);
+      const uDoc = await User.findById(req.user.userId).select('organization schoolId');
       filterUser = {
         userId: req.user.userId,
         role: req.user.role,
+        schoolId: req.user.schoolId || (uDoc?.schoolId ? uDoc.schoolId.toString() : null),
         organization: uDoc?.organization,
       };
     }

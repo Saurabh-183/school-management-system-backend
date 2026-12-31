@@ -10,7 +10,7 @@ export class SessionController {
    * POST /sessions
    */
   static createSession = asyncHandler(async (req: Request, res: Response) => {
-    const session = await SessionService.createSession(req.body);
+    const session = await SessionService.createSession(req.body, req.user);
     res.status(HTTP_STATUS.CREATED).json(
       ApiResponse.success('Session created successfully', session)
     );
@@ -22,10 +22,13 @@ export class SessionController {
    */
   static getAvailableSessions = asyncHandler(async (req: Request, res: Response) => {
     const { dateTimestamp, page, limit, search } = req.query;
+    const scopedSchoolId =
+      req.user && req.user.role !== 'SUPER_ADMIN' ? req.user.schoolId : null;
     const result = await SessionService.getAvailableSessions(dateTimestamp as string, {
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
       search: search as string | undefined,
+      schoolId: scopedSchoolId,
     });
     res.status(HTTP_STATUS.OK).json(
       ApiResponse.success('Available sessions retrieved successfully', result)
