@@ -5,6 +5,11 @@ import { Notification } from '../models/notification.model.js';
 import { School } from '../models/school.model.js';
 import { Classroom } from '../models/classroom.model.js';
 import { Subject } from '../models/subject.model.js';
+import { AcademicYear } from '../models/academicYear.model.js';
+import { ClassSection } from '../models/classSection.model.js';
+import { SubjectAllocation } from '../models/subjectAllocation.model.js';
+import { Enrollment } from '../models/enrollment.model.js';
+import { RefreshToken } from '../models/refreshToken.model.js';
 import { Attendance } from '../models/attendance.model.js';
 import { Grade } from '../models/grade.model.js';
 import { FeeInvoice } from '../models/fee.model.js';
@@ -64,15 +69,20 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     };
   }
 
-  // Clear existing collections if forced or if empty
+  // Clear existing collections if forced or if empty (AuditLog is intentionally append-only)
   await Promise.all([
     School.deleteMany({}),
+    AcademicYear.deleteMany({}),
+    ClassSection.deleteMany({}),
     Classroom.deleteMany({}),
     Subject.deleteMany({}),
+    SubjectAllocation.deleteMany({}),
+    Enrollment.deleteMany({}),
     Attendance.deleteMany({}),
     Grade.deleteMany({}),
     FeeInvoice.deleteMany({}),
     Announcement.deleteMany({}),
+    RefreshToken.deleteMany({}),
     User.deleteMany({}),
     Teacher.deleteMany({}),
     Session.deleteMany({}),
@@ -83,11 +93,25 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
   const primarySchool = await School.create({
     name: schoolOrg,
     code: 'DPSMAIN',
+    board: 'CBSE',
+    timezone: 'Asia/Kolkata',
+    plan: 'ENTERPRISE',
     address: 'Sector 12, R.K. Puram, New Delhi',
     phone: '+911126174235',
     email: 'office@dps.edu',
     status: 'ACTIVE',
   });
+
+  const activeAcademicYear = await AcademicYear.create({
+    schoolId: primarySchool._id,
+    label: '2026-2027',
+    startDate: new Date('2026-04-01T00:00:00.000Z'),
+    endDate: new Date('2027-03-31T23:59:59.000Z'),
+    isActive: true,
+  });
+
+  primarySchool.currentAcademicYearId = activeAcademicYear._id;
+  await primarySchool.save();
 
   // 1. Create Teachers scoped to primarySchool
   const teachers = await Teacher.create([
@@ -227,6 +251,25 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     createdByRole: ROLES.ADMIN,
   });
 
+  const teacherUser3 = await User.create({
+    fullName: 'Saurabh Agnihotri (Faculty)',
+    email: 'saurabh.mentor@example.com',
+    phone: '+919876543215',
+    password: defaultPassword,
+    plainPassword: defaultPassword,
+    role: ROLES.TEACHER,
+    schoolId: primarySchool._id,
+    teacherId: teachers[2]._id,
+    organization: schoolOrg,
+    classGrade: 'Principal Architect Mentor',
+    accountStatus: 'ACTIVE',
+    isTrial: false,
+    isOnline: false,
+    createdBy: schoolAdminUser._id,
+    createdByName: schoolAdminUser.fullName,
+    createdByRole: ROLES.ADMIN,
+  });
+
   await Teacher.updateMany({}, { createdBy: schoolAdminUser._id, createdByName: schoolAdminUser.fullName });
 
   const studentUser1 = await User.create({
@@ -328,6 +371,49 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     createdByRole: 'SELF_TRIAL',
   });
 
+  const extraStudentProfiles = [
+    { fullName: 'Aarav Sharma', email: 'aarav.sharma@example.com', phone: '+919876543301', classGrade: 'Class 12-A' },
+    { fullName: 'Diya Nair', email: 'diya.nair@example.com', phone: '+919876543302', classGrade: 'Class 12-A' },
+    { fullName: 'Rohan Mehta', email: 'rohan.mehta@example.com', phone: '+919876543303', classGrade: 'Class 12-A' },
+    { fullName: 'Ishita Kapoor', email: 'ishita.kapoor@example.com', phone: '+919876543304', classGrade: 'Class 12-A' },
+    { fullName: 'Vikramaditya Rao', email: 'vikram.rao@example.com', phone: '+919876543305', classGrade: 'Class 12-A' },
+    { fullName: 'Sneha Kulkarni', email: 'sneha.kulkarni@example.com', phone: '+919876543306', classGrade: 'Class 12-A' },
+    { fullName: 'Arjun Deshmukh', email: 'arjun.deshmukh@example.com', phone: '+919876543307', classGrade: 'Class 11-A' },
+    { fullName: 'Meera Iyer', email: 'meera.iyer@example.com', phone: '+919876543308', classGrade: 'Class 11-A' },
+    { fullName: 'Kabir Malhotra', email: 'kabir.malhotra@example.com', phone: '+919876543309', classGrade: 'Class 11-A' },
+    { fullName: 'Tanvi Joshi', email: 'tanvi.joshi@example.com', phone: '+919876543310', classGrade: 'Class 11-A' },
+    { fullName: 'Nikhil Bansal', email: 'nikhil.bansal@example.com', phone: '+919876543311', classGrade: 'Class 11-A' },
+    { fullName: 'Pooja Chauhan', email: 'pooja.chauhan@example.com', phone: '+919876543312', classGrade: 'Class 11-A' },
+    { fullName: 'Siddharth Verma', email: 'siddharth.verma@example.com', phone: '+919876543313', classGrade: 'Class 11-A' },
+  ];
+
+  const extraStudents = await User.create(
+    extraStudentProfiles.map((profile) => ({
+      fullName: profile.fullName,
+      email: profile.email,
+      phone: profile.phone,
+      password: defaultPassword,
+      plainPassword: defaultPassword,
+      role: ROLES.STUDENT,
+      schoolId: primarySchool._id,
+      organization: schoolOrg,
+      classGrade: profile.classGrade,
+      accountStatus: 'ACTIVE',
+      isTrial: false,
+      isOnline: false,
+      createdBy: schoolAdminUser._id,
+      createdByName: schoolAdminUser.fullName,
+      createdByRole: ROLES.ADMIN,
+    }))
+  );
+
+  const allEnrolledStudents = [studentUser1, studentUser2, ...extraStudents];
+
+  await User.updateOne(
+    { _id: parentUser._id },
+    { $set: { studentIds: [studentUser1._id, studentUser2._id, extraStudents[0]._id] } }
+  );
+
   const users = [
     superAdminUser,
     schoolAdminUser,
@@ -339,6 +425,8 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     expiredStudent,
     principalUser,
     parentUser,
+    teacherUser3,
+    ...extraStudents,
   ];
 
   // 3. Create Sessions for Today & Tomorrow dynamically
@@ -703,7 +791,30 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
     },
   ]);
 
-  // 4b. Seed School ERP Modules (Classrooms, Subjects, Attendance, Grades, Fees, Announcements)
+  // 4b. Seed School ERP Academic Structure (ClassSections, Classrooms, 4 Subjects, Allocations, 15 Enrollments)
+  const classSections = await ClassSection.create([
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      grade: 'Class 12',
+      section: 'A',
+      classTeacherId: teachers[0]._id,
+      room: 'Block-A 201',
+      capacity: 40,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      grade: 'Class 11',
+      section: 'A',
+      classTeacherId: teachers[1]._id,
+      room: 'Block-A 104',
+      capacity: 40,
+      createdBy: schoolAdminUser._id,
+    },
+  ]);
+
   const classrooms = await Classroom.create([
     {
       schoolId: primarySchool._id,
@@ -726,8 +837,12 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
   ]);
 
   await User.updateMany(
-    { _id: { $in: [studentUser1._id, studentUser2._id] } },
+    { _id: { $in: allEnrolledStudents.slice(0, 8).map((s) => s._id) } },
     { classroomId: classrooms[0]._id }
+  );
+  await User.updateMany(
+    { _id: { $in: allEnrolledStudents.slice(8).map((s) => s._id) } },
+    { classroomId: classrooms[1]._id }
   );
 
   const subjects = await Subject.create([
@@ -735,6 +850,7 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
       schoolId: primarySchool._id,
       name: 'Full Stack Web Development',
       code: 'CS401',
+      department: 'Computer Science',
       classroomId: classrooms[0]._id,
       teacherId: teachers[0]._id,
       credits: 4,
@@ -744,12 +860,109 @@ export const runSeed = async (forceClear = false): Promise<SeedResult> => {
       schoolId: primarySchool._id,
       name: 'Data Structures & Algorithms',
       code: 'CS302',
+      department: 'Computer Science',
       classroomId: classrooms[0]._id,
       teacherId: teachers[1]._id,
       credits: 4,
       createdBy: schoolAdminUser._id,
     },
+    {
+      schoolId: primarySchool._id,
+      name: 'Cloud & System Architecture',
+      code: 'CS405',
+      department: 'Computer Science',
+      classroomId: classrooms[0]._id,
+      teacherId: teachers[2]._id,
+      credits: 4,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      name: 'Applied Discrete Mathematics',
+      code: 'MA301',
+      department: 'Mathematics',
+      classroomId: classrooms[1]._id,
+      teacherId: teachers[1]._id,
+      credits: 4,
+      createdBy: schoolAdminUser._id,
+    },
   ]);
+
+  await SubjectAllocation.create([
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      classSectionId: classSections[0]._id,
+      subjectId: subjects[0]._id,
+      teacherId: teachers[0]._id,
+      weeklyPeriods: 6,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      classSectionId: classSections[0]._id,
+      subjectId: subjects[1]._id,
+      teacherId: teachers[1]._id,
+      weeklyPeriods: 5,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      classSectionId: classSections[0]._id,
+      subjectId: subjects[2]._id,
+      teacherId: teachers[2]._id,
+      weeklyPeriods: 4,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      classSectionId: classSections[1]._id,
+      subjectId: subjects[1]._id,
+      teacherId: teachers[1]._id,
+      weeklyPeriods: 5,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      classSectionId: classSections[1]._id,
+      subjectId: subjects[3]._id,
+      teacherId: teachers[1]._id,
+      weeklyPeriods: 5,
+      createdBy: schoolAdminUser._id,
+    },
+    {
+      schoolId: primarySchool._id,
+      academicYearId: activeAcademicYear._id,
+      classSectionId: classSections[1]._id,
+      subjectId: subjects[0]._id,
+      teacherId: teachers[0]._id,
+      weeklyPeriods: 4,
+      createdBy: schoolAdminUser._id,
+    },
+  ]);
+
+  await Enrollment.create(
+    allEnrolledStudents.map((student, idx) => {
+      const isSection12A = idx < 8;
+      const targetSection = isSection12A ? classSections[0] : classSections[1];
+      const rollNum = isSection12A ? idx + 1 : idx - 7;
+      return {
+        schoolId: primarySchool._id,
+        academicYearId: activeAcademicYear._id,
+        classSectionId: targetSection._id,
+        studentId: student._id,
+        rollNo: String(rollNum).padStart(2, '0'),
+        admissionNo: `DPS2026-${String(idx + 1).padStart(3, '0')}`,
+        parentIds: idx < 3 ? [parentUser._id] : [],
+        status: 'ACTIVE',
+        createdBy: schoolAdminUser._id,
+      };
+    })
+  );
 
   await Attendance.create([
     {
