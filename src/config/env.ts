@@ -18,6 +18,9 @@ export const config = {
   rateLimitWindowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
   rateLimitMax: parseInt(process.env.RATE_LIMIT_MAX || '300', 10),
   authRateLimitMax: parseInt(process.env.AUTH_RATE_LIMIT_MAX || '25', 10),
+  redisUrl: process.env.REDIS_URL || '',
+  lowAttendanceThresholdPct: parseInt(process.env.LOW_ATTENDANCE_THRESHOLD_PCT || '75', 10),
+  workerIntervalMs: parseInt(process.env.WORKER_INTERVAL_MS || '300000', 10),
   s3: {
     endpoint: process.env.S3_ENDPOINT || '',
     region: process.env.S3_REGION || 'auto',

@@ -9,6 +9,7 @@ import notificationRoutes from './notification.routes.js';
 import schoolRoutes from './school.routes.js';
 import erpRoutes from './erp.routes.js';
 import academicRoutes from './academic.routes.js';
+import operationsRoutes from './operations.routes.js';
 import uploadRoutes from './upload.routes.js';
 import { runSeed } from '../services/seed.service.js';
 import { config } from '../config/env.js';
@@ -69,6 +70,7 @@ router.use('/notifications', notificationRoutes);
 router.use('/schools', schoolRoutes);
 router.use('/academics', academicRoutes);
 router.use('/uploads', uploadRoutes);
+router.use('/', operationsRoutes);
 router.use('/', erpRoutes);
 
 export default router;

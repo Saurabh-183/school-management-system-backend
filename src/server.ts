@@ -1,9 +1,12 @@
+import { createServer } from 'http';
+import mongoose from 'mongoose';
 import { createApp } from './app.js';
 import { connectDB } from './config/db.js';
 import { config } from './config/env.js';
-import mongoose from 'mongoose';
 import { User } from './models/user.model.js';
 import { runSeed } from './services/seed.service.js';
+import { RealtimeService } from './services/realtime.service.js';
+import { QueueService } from './services/queue.service.js';
 
 const startServer = async () => {
   await connectDB();
@@ -23,22 +26,26 @@ const startServer = async () => {
   }
 
   const app = createApp();
+  const httpServer = createServer(app);
+  RealtimeService.initRealtime(httpServer);
+  await QueueService.startWorker();
 
-  const server = app.listen(config.port, '0.0.0.0', () => {
-    console.log(`[Server] Teacher Booking REST API running on port ${config.port} in ${config.nodeEnv} mode`);
+  httpServer.listen(config.port, '0.0.0.0', () => {
+    console.log(`[Server] Mentora Multi-Tenant ERP API running on port ${config.port} in ${config.nodeEnv} mode`);
     console.log(`[Server] Health check: http://0.0.0.0:${config.port}/health`);
   });
 
   const gracefulShutdown = (signal: string) => {
     console.log(`\n[Server] Received ${signal}. Gracefully shutting down...`);
-    server.close(async () => {
+    httpServer.close(async () => {
       console.log('[Server] HTTP server closed.');
+      await QueueService.stopWorker();
+      await RealtimeService.closeRealtime();
       await mongoose.connection.close(false);
       console.log('[Database] MongoDB connection closed.');
       process.exit(0);
     });
 
-    // Force shutdown after 10 seconds if lingering
     setTimeout(() => {
       console.error('[Server] Could not close connections in time, forcefully shutting down');
       process.exit(1);

@@ -6,6 +6,9 @@ export type NotificationType =
   | 'SESSION_BOOKED'     // Student booked a session
   | 'SESSION_SCHEDULED'  // Teacher/Admin created a new session
   | 'SESSION_COMPLETED'  // Session marked complete
+  | 'LEAVE_UPDATE'       // Student or teacher leave submission/approval
+  | 'ATTENDANCE_ALERT'   // Daily absence or low-attendance alert
+  | 'TIMETABLE_UPDATE'   // Timetable slot update or substitution
   | 'SYSTEM';            // Platform system alert
 
 export interface INotification extends Document {
@@ -68,7 +71,17 @@ const NotificationSchema = new Schema<INotification>(
     },
     type: {
       type: String,
-      enum: ['ACADEMIC_RESOURCE', 'ADMIN_UPDATE', 'SESSION_BOOKED', 'SESSION_SCHEDULED', 'SESSION_COMPLETED', 'SYSTEM'],
+      enum: [
+        'ACADEMIC_RESOURCE',
+        'ADMIN_UPDATE',
+        'SESSION_BOOKED',
+        'SESSION_SCHEDULED',
+        'SESSION_COMPLETED',
+        'LEAVE_UPDATE',
+        'ATTENDANCE_ALERT',
+        'TIMETABLE_UPDATE',
+        'SYSTEM',
+      ],
       default: 'SYSTEM',
       index: true,
     },

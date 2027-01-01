@@ -3,6 +3,7 @@ import { Notification, NotificationType } from '../models/notification.model.js'
 import { User, IUser } from '../models/user.model.js';
 import { Session } from '../models/session.model.js';
 import { ROLES } from '../constants/index.js';
+import { RealtimeService } from './realtime.service.js';
 
 interface PopulatedTeacherRef {
   _id: Types.ObjectId;
@@ -91,7 +92,7 @@ export class NotificationService {
     metadata?: Record<string, unknown>;
   }) {
     try {
-      return await Notification.create({
+      const created = await Notification.create({
         schoolId: data.schoolId ? new Types.ObjectId(data.schoolId) : null,
         recipientId: new Types.ObjectId(data.recipientId),
         senderId: data.senderId ? new Types.ObjectId(data.senderId) : null,
@@ -106,6 +107,9 @@ export class NotificationService {
         metadata: data.metadata || {},
         isRead: false,
       });
+
+      RealtimeService.emitToUser(data.recipientId.toString(), 'notification:new', created.toJSON());
+      return created;
     } catch (err: unknown) {
       console.error('[NotificationService Error] Failed to create notification:', err);
       return null;
