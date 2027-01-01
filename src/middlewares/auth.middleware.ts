@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { Types } from 'mongoose';
 import { verifyAccessToken, TokenPayload } from '../utils/token.js';
 import { AppError } from '../errors/app-error.js';
-import { Role, ROLES } from '../constants/index.js';
+import { Permission, Role, ROLE_PERMISSIONS, ROLES } from '../constants/index.js';
 import { User } from '../models/user.model.js';
 import { RefreshToken } from '../models/refreshToken.model.js';
 
@@ -88,6 +88,35 @@ export const requireRole = (...allowedRoles: Role[]) => {
       next(
         new AppError(
           `Access forbidden: Requires one of [${allowedRoles.join(', ')}] role(s). Current role: '${req.user.role}'`,
+          403
+        )
+      );
+      return;
+    }
+
+    next();
+  };
+};
+
+export const hasPermission = (role: Role, permission: Permission): boolean => {
+  const granted = ROLE_PERMISSIONS[role] || [];
+  return granted.includes(permission);
+};
+
+export const requirePermission = (...requiredPermissions: Permission[]) => {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      next(new AppError('Authentication required', 401));
+      return;
+    }
+
+    const granted = ROLE_PERMISSIONS[req.user.role] || [];
+    const missing = requiredPermissions.filter((perm) => !granted.includes(perm));
+
+    if (missing.length > 0) {
+      next(
+        new AppError(
+          `Access forbidden: Missing permission(s) [${missing.join(', ')}] for role '${req.user.role}'`,
           403
         )
       );
