@@ -3,6 +3,7 @@ import utc from 'dayjs/plugin/utc.js';
 import timezone from 'dayjs/plugin/timezone.js';
 import { PipelineStage, Types } from 'mongoose';
 import { Session, ISession } from '../models/session.model.js';
+import { Resource } from '../models/resource.model.js';
 import { Teacher } from '../models/teacher.model.js';
 import { User } from '../models/user.model.js';
 import { School } from '../models/school.model.js';
@@ -335,11 +336,11 @@ export class SessionService {
   }
 
   /**
-   * Add a lecture note to a session (tenant-scoped)
+   * Add a lecture note to a session (tenant-scoped) + decoupled Resource collection
    */
   static async addLectureNote(
     sessionId: string,
-    note: { title: string; content: string; authorName?: string; authorUserId?: string },
+    note: { title: string; content: string; authorName?: string; authorUserId?: string; classSectionId?: string; subjectId?: string },
     actor: TokenPayload
   ) {
     const session = await Session.findById(sessionId);
@@ -357,6 +358,26 @@ export class SessionService {
     });
     await session.save();
 
+    if (session.schoolId) {
+      await Resource.create({
+        schoolId: session.schoolId,
+        classSectionId:
+          note.classSectionId && Types.ObjectId.isValid(note.classSectionId)
+            ? new Types.ObjectId(note.classSectionId)
+            : null,
+        subjectId:
+          note.subjectId && Types.ObjectId.isValid(note.subjectId)
+            ? new Types.ObjectId(note.subjectId)
+            : null,
+        sessionId: session._id,
+        resourceType: 'NOTE',
+        title: note.title,
+        content: note.content,
+        uploadedBy: new Types.ObjectId(actor.userId),
+        authorName: note.authorName || actor.fullName,
+      });
+    }
+
     NotificationService.notifyStudentsForTeacherUpload({
       sessionId,
       resourceType: 'notes',
@@ -369,11 +390,11 @@ export class SessionService {
   }
 
   /**
-   * Add a video lecture to a session (tenant-scoped)
+   * Add a video lecture to a session (tenant-scoped) + decoupled Resource collection
    */
   static async addVideoLecture(
     sessionId: string,
-    video: { title: string; videoUrl: string; duration?: string; description?: string; authorUserId?: string },
+    video: { title: string; videoUrl: string; duration?: string; description?: string; authorUserId?: string; objectKey?: string; classSectionId?: string; subjectId?: string },
     actor: TokenPayload
   ) {
     const session = await Session.findById(sessionId);
@@ -392,6 +413,29 @@ export class SessionService {
     });
     await session.save();
 
+    if (session.schoolId) {
+      await Resource.create({
+        schoolId: session.schoolId,
+        classSectionId:
+          video.classSectionId && Types.ObjectId.isValid(video.classSectionId)
+            ? new Types.ObjectId(video.classSectionId)
+            : null,
+        subjectId:
+          video.subjectId && Types.ObjectId.isValid(video.subjectId)
+            ? new Types.ObjectId(video.subjectId)
+            : null,
+        sessionId: session._id,
+        resourceType: 'VIDEO',
+        title: video.title,
+        description: video.description || '',
+        externalUrl: video.videoUrl,
+        objectKey: video.objectKey || null,
+        duration: video.duration || '45 mins',
+        uploadedBy: new Types.ObjectId(actor.userId),
+        authorName: actor.fullName,
+      });
+    }
+
     NotificationService.notifyStudentsForTeacherUpload({
       sessionId,
       resourceType: 'video',
@@ -403,11 +447,11 @@ export class SessionService {
   }
 
   /**
-   * Add a subject document to a session (tenant-scoped)
+   * Add a subject document to a session (tenant-scoped) + decoupled Resource collection
    */
   static async addSubjectDocument(
     sessionId: string,
-    doc: { title: string; fileUrl: string; fileType?: string; fileSize?: string; authorUserId?: string },
+    doc: { title: string; fileUrl: string; fileType?: string; fileSize?: string; authorUserId?: string; objectKey?: string; classSectionId?: string; subjectId?: string },
     actor: TokenPayload
   ) {
     const session = await Session.findById(sessionId);
@@ -426,6 +470,28 @@ export class SessionService {
     });
     await session.save();
 
+    if (session.schoolId) {
+      await Resource.create({
+        schoolId: session.schoolId,
+        classSectionId:
+          doc.classSectionId && Types.ObjectId.isValid(doc.classSectionId)
+            ? new Types.ObjectId(doc.classSectionId)
+            : null,
+        subjectId:
+          doc.subjectId && Types.ObjectId.isValid(doc.subjectId)
+            ? new Types.ObjectId(doc.subjectId)
+            : null,
+        sessionId: session._id,
+        resourceType: 'DOCUMENT',
+        title: doc.title,
+        externalUrl: doc.fileUrl,
+        objectKey: doc.objectKey || null,
+        mimeType: doc.fileType || 'PDF',
+        uploadedBy: new Types.ObjectId(actor.userId),
+        authorName: actor.fullName,
+      });
+    }
+
     NotificationService.notifyStudentsForTeacherUpload({
       sessionId,
       resourceType: 'document',
@@ -437,7 +503,7 @@ export class SessionService {
   }
 
   /**
-   * Get all learning resources for a session (strict schoolId isolation)
+   * Get all learning resources for a session (combines decoupled Resource docs + legacy embedded items)
    */
   static async getSessionResources(sessionId: string, actor: TokenPayload) {
     const session = await Session.findById(sessionId)
@@ -449,6 +515,42 @@ export class SessionService {
 
     assertSessionTenantAccess(session, actor);
 
+    const decoupled = await Resource.find({
+      ...(session.schoolId ? { schoolId: session.schoolId } : {}),
+      sessionId: session._id,
+    }).sort({ createdAt: -1 });
+
+    const decoupledNotes = decoupled
+      .filter((r) => r.resourceType === 'NOTE')
+      .map((r) => ({
+        _id: r._id,
+        title: r.title,
+        content: r.content,
+        authorName: r.authorName,
+        createdAt: r.createdAt,
+      }));
+    const decoupledVideos = decoupled
+      .filter((r) => r.resourceType === 'VIDEO')
+      .map((r) => ({
+        _id: r._id,
+        title: r.title,
+        videoUrl: r.externalUrl || r.objectKey || '',
+        duration: r.duration,
+        description: r.description,
+        objectKey: r.objectKey,
+        uploadedAt: r.createdAt,
+      }));
+    const decoupledDocs = decoupled
+      .filter((r) => r.resourceType === 'DOCUMENT')
+      .map((r) => ({
+        _id: r._id,
+        title: r.title,
+        fileUrl: r.externalUrl || r.objectKey || '',
+        fileType: r.mimeType || 'PDF',
+        objectKey: r.objectKey,
+        uploadedAt: r.createdAt,
+      }));
+
     return {
       sessionId: session._id,
       schoolId: session.schoolId || null,
@@ -456,9 +558,10 @@ export class SessionService {
       user: session.userId,
       startTime: session.startTime,
       endTime: session.endTime,
-      notes: session.notes || [],
-      videoLectures: session.videoLectures || [],
-      documents: session.documents || [],
+      resources: decoupled,
+      notes: decoupledNotes.length > 0 ? decoupledNotes : session.notes || [],
+      videoLectures: decoupledVideos.length > 0 ? decoupledVideos : session.videoLectures || [],
+      documents: decoupledDocs.length > 0 ? decoupledDocs : session.documents || [],
     };
   }
 }
