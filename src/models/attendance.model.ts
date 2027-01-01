@@ -5,8 +5,10 @@ export interface IAttendance extends Document {
   schoolId: Types.ObjectId;
   studentId: Types.ObjectId;
   classroomId?: Types.ObjectId | null;
+  classSectionId?: Types.ObjectId | null;
   subjectId?: Types.ObjectId | null;
   sessionId?: Types.ObjectId | null;
+  periodNo: number;
   date: Date;
   status: AttendanceStatus;
   remarks?: string;
@@ -35,6 +37,12 @@ const attendanceSchema = new Schema<IAttendance>(
       default: null,
       index: true,
     },
+    classSectionId: {
+      type: Schema.Types.ObjectId,
+      ref: 'ClassSection',
+      default: null,
+      index: true,
+    },
     subjectId: {
       type: Schema.Types.ObjectId,
       ref: 'Subject',
@@ -45,6 +53,13 @@ const attendanceSchema = new Schema<IAttendance>(
       type: Schema.Types.ObjectId,
       ref: 'Session',
       default: null,
+    },
+    periodNo: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 12,
+      index: true,
     },
     date: {
       type: Date,
@@ -81,6 +96,12 @@ const attendanceSchema = new Schema<IAttendance>(
   }
 );
 
-attendanceSchema.index({ schoolId: 1, studentId: 1, date: 1, subjectId: 1 }, { unique: true });
+attendanceSchema.index(
+  { schoolId: 1, studentId: 1, date: 1, classSectionId: 1, periodNo: 1, subjectId: 1 },
+  { unique: true }
+);
+attendanceSchema.index({ schoolId: 1, date: 1, status: 1 });
 
 export const Attendance = model<IAttendance>('Attendance', attendanceSchema);
+export const AttendanceRecord = Attendance;
+export type IAttendanceRecord = IAttendance;
