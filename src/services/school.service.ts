@@ -20,6 +20,13 @@ export class SchoolService {
     return School.create({
       name: input.name.trim(),
       code: normalizedCode,
+      board: input.board || 'CBSE',
+      timezone: input.timezone || 'Asia/Kolkata',
+      logoUrl: input.logoUrl || '',
+      plan: input.plan || 'STARTER',
+      currentAcademicYearId: input.currentAcademicYearId
+        ? new Types.ObjectId(input.currentAcademicYearId)
+        : null,
       address: input.address || '',
       phone: input.phone || '',
       email: input.email || '',

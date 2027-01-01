@@ -10,6 +10,9 @@
     "start": "node dist/server.js",
     "seed": "tsx src/scripts/seed.ts",
     "migrate:schools": "tsx src/scripts/migrate-schools.ts",
+    "migrate:school-id": "tsx src/scripts/migrate-school-id.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "test:api": "tsx src/scripts/test-api.ts",
     "typecheck": "tsc --noEmit"
   },
@@ -23,6 +26,8 @@
   "author": "Backend Developer",
   "license": "MIT",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1200.0",
+    "@aws-sdk/s3-request-presigner": "^3.1200.0",
     "@types/bcryptjs": "^2.4.6",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
@@ -31,9 +36,12 @@
     "@types/node": "^22.10.2",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
+    "dayjs": "^1.11.23",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "express-rate-limit": "^8.7.6",
     "google-auth-library": "^11.4.0",
+    "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^8.8.4",
     "morgan": "^1.10.0",
@@ -44,6 +52,9 @@
   },
   "devDependencies": {
     "@types/nodemailer": "^8.0.2",
-    "tsx": "^4.19.2"
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.3.2",
+    "tsx": "^4.19.2",
+    "vitest": "^5.1.2"
   }
 }

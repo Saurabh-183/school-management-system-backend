@@ -1,5 +1,7 @@
 import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
 import morgan from 'morgan';
 import { config } from './config/env.js';
 import routes from './routes/index.js';
@@ -8,6 +10,9 @@ import { errorHandler } from './middlewares/error.middleware.js';
 
 export const createApp = (): Application => {
   const app = express();
+
+  // Security headers via Helmet
+  app.use(helmet());
 
   // CORS configuration
   app.use(
@@ -18,8 +23,35 @@ export const createApp = (): Application => {
   );
 
   // Body parsers
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
+
+  // Rate limiters (stricter on /auth/*)
+  const globalLimiter = rateLimit({
+    windowMs: config.rateLimitWindowMs,
+    limit: config.rateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: 'Too many requests from this IP. Please try again later.',
+    },
+  });
+
+  const authLimiter = rateLimit({
+    windowMs: config.rateLimitWindowMs,
+    limit: config.authRateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      success: false,
+      message: 'Too many authentication attempts. Please wait before trying again.',
+    },
+  });
+
+  app.use('/auth', authLimiter);
+  app.use('/api/auth', authLimiter);
+  app.use(globalLimiter);
 
   // HTTP logger
   if (config.nodeEnv !== 'test') {
@@ -29,20 +61,12 @@ export const createApp = (): Application => {
   // Welcome route
   app.get('/', (_req: Request, res: Response) => {
     res.json({
-      message: 'Welcome to Teacher Booking Platform REST API',
-      version: '1.0.0',
-      docs: {
-        createUser: 'POST /users',
-        createSession: 'POST /sessions',
-        availableSessions: 'GET /sessions/available?dateTimestamp={timestamp}',
-        bookSession: 'POST /sessions/:id/book',
-        completeSession: 'PATCH /sessions/:id/complete',
-        userSessions: 'GET /users/:id/sessions',
-      },
+      message: 'Welcome to Mentora Multi-Tenant ERP REST API',
+      version: '2.0.0',
     });
   });
 
-  // Mount API routes at both root and /api for convenience
+  // Mount API routes at both root and /api for backward compatibility
   app.use(routes);
   app.use('/api', routes);
 

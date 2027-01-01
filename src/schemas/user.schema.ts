@@ -17,6 +17,9 @@ export const createUserSchema = z.object({
     .trim()
     .min(7, 'Phone number must be at least 7 characters')
     .max(20, 'Phone number cannot exceed 20 characters'),
+  classGrade: z.string().trim().min(1).max(60).optional(),
+  password: z.string().min(6, 'Password must be at least 6 characters').optional(),
+  schoolId: z.string().regex(objectIdRegex, 'Invalid schoolId ObjectId format').optional(),
 });
 
 export const userIdParamSchema = z.object({

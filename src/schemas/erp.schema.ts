@@ -7,6 +7,11 @@ export const objectIdSchema = z.string().regex(objectIdRegex, 'Invalid MongoDB O
 export const createSchoolSchema = z.object({
   name: z.string().trim().min(2, 'School name must be at least 2 characters').max(150),
   code: z.string().trim().min(2, 'School code must be at least 2 characters').max(24),
+  board: z.string().trim().min(2).max(60).optional().default('CBSE'),
+  timezone: z.string().trim().min(2).max(80).optional().default('Asia/Kolkata'),
+  logoUrl: z.string().trim().url('Invalid logoUrl format').optional().or(z.literal('')),
+  plan: z.enum(['FREE', 'STARTER', 'PRO', 'ENTERPRISE']).optional().default('STARTER'),
+  currentAcademicYearId: objectIdSchema.optional().nullable(),
   address: z.string().trim().optional().default(''),
   phone: z.string().trim().optional().default(''),
   email: z.string().trim().email('Invalid school email').optional().or(z.literal('')),

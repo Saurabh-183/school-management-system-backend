@@ -1,13 +1,21 @@
 import { Schema, model, Document, Types } from 'mongoose';
 
+export type SchoolPlan = 'FREE' | 'STARTER' | 'PRO' | 'ENTERPRISE';
+export type SchoolStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+
 export interface ISchool extends Document {
   name: string;
   code: string;
+  board: string;
+  timezone: string;
+  logoUrl: string;
   address?: string;
   phone?: string;
   email?: string;
   principalId?: Types.ObjectId | null;
-  status: 'ACTIVE' | 'INACTIVE';
+  status: SchoolStatus;
+  plan: SchoolPlan;
+  currentAcademicYearId?: Types.ObjectId | null;
   createdBy?: Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
@@ -30,6 +38,22 @@ const schoolSchema = new Schema<ISchool>(
       uppercase: true,
       unique: true,
       index: true,
+    },
+    board: {
+      type: String,
+      default: 'CBSE',
+      trim: true,
+      maxlength: [60, 'Board name cannot exceed 60 characters'],
+    },
+    timezone: {
+      type: String,
+      default: 'Asia/Kolkata',
+      trim: true,
+    },
+    logoUrl: {
+      type: String,
+      default: '',
+      trim: true,
     },
     address: {
       type: String,
@@ -55,8 +79,19 @@ const schoolSchema = new Schema<ISchool>(
     },
     status: {
       type: String,
-      enum: ['ACTIVE', 'INACTIVE'],
+      enum: ['ACTIVE', 'INACTIVE', 'SUSPENDED'],
       default: 'ACTIVE',
+      index: true,
+    },
+    plan: {
+      type: String,
+      enum: ['FREE', 'STARTER', 'PRO', 'ENTERPRISE'],
+      default: 'STARTER',
+      index: true,
+    },
+    currentAcademicYearId: {
+      type: Schema.Types.ObjectId,
+      default: null,
       index: true,
     },
     createdBy: {

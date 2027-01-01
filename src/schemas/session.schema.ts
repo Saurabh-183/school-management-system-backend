@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { objectIdRegex } from './user.schema.js';
 
+export const sessionIdParamSchema = z.object({
+  id: z.string().regex(objectIdRegex, 'Invalid Session ObjectId format'),
+});
+
 export const createSessionSchema = z
   .object({
     teacherId: z
@@ -30,7 +34,6 @@ export const getAvailableSessionsQuerySchema = z.object({
     .string()
     .refine(
       (val) => {
-        // Can be integer timestamp (seconds or ms) or ISO string
         if (/^\d+$/.test(val)) {
           const num = Number(val);
           return !isNaN(new Date(num > 1e11 ? num : num * 1000).getTime());
@@ -51,14 +54,13 @@ export const getAvailableSessionsQuerySchema = z.object({
     .refine((val) => !val || (!isNaN(Number(val)) && Number(val) > 0), {
       message: 'limit must be a positive integer',
     }),
-  search: z.string().optional(),
+  search: z.string().trim().max(100).optional(),
+  schoolId: z.string().regex(objectIdRegex, 'Invalid schoolId ObjectId format').optional(),
+  timezone: z.string().trim().max(80).optional(),
 });
 
-export const bookSessionParamSchema = z.object({
-  id: z
-    .string()
-    .regex(objectIdRegex, 'Invalid Session ObjectId format'),
-});
+export const bookSessionParamSchema = sessionIdParamSchema;
+export const completeSessionParamSchema = sessionIdParamSchema;
 
 export const bookSessionBodySchema = z.object({
   userId: z
@@ -66,11 +68,28 @@ export const bookSessionBodySchema = z.object({
     .regex(objectIdRegex, 'Invalid userId ObjectId format'),
 });
 
-export const completeSessionParamSchema = z.object({
-  id: z
-    .string()
-    .regex(objectIdRegex, 'Invalid Session ObjectId format'),
+export const createLectureNoteSchema = z.object({
+  title: z.string().trim().min(2, 'Title must be at least 2 characters').max(160),
+  content: z.string().trim().min(2, 'Note content is required').max(10000),
+  authorName: z.string().trim().max(100).optional(),
+});
+
+export const createVideoLectureSchema = z.object({
+  title: z.string().trim().min(2, 'Title must be at least 2 characters').max(160),
+  videoUrl: z.string().trim().min(5, 'Valid video URL or object key is required').max(1000),
+  duration: z.string().trim().max(40).optional(),
+  description: z.string().trim().max(2000).optional(),
+});
+
+export const createSubjectDocumentSchema = z.object({
+  title: z.string().trim().min(2, 'Title must be at least 2 characters').max(160),
+  fileUrl: z.string().trim().min(5, 'Valid file URL or object key is required').max(1000),
+  fileType: z.string().trim().max(40).optional(),
+  fileSize: z.string().trim().max(40).optional(),
 });
 
 export type CreateSessionInput = z.infer<typeof createSessionSchema>;
 export type BookSessionBodyInput = z.infer<typeof bookSessionBodySchema>;
+export type CreateLectureNoteInput = z.infer<typeof createLectureNoteSchema>;
+export type CreateVideoLectureInput = z.infer<typeof createVideoLectureSchema>;
+export type CreateSubjectDocumentInput = z.infer<typeof createSubjectDocumentSchema>;

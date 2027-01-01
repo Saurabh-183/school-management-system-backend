@@ -1,6 +1,10 @@
 import { FilterQuery, Types } from 'mongoose';
 import { Classroom, IClassroom } from '../models/classroom.model.js';
 import { Subject, ISubject } from '../models/subject.model.js';
+import { AcademicYear } from '../models/academicYear.model.js';
+import { ClassSection } from '../models/classSection.model.js';
+import { SubjectAllocation } from '../models/subjectAllocation.model.js';
+import { Enrollment } from '../models/enrollment.model.js';
 import { Attendance, IAttendance } from '../models/attendance.model.js';
 import { Grade, IGrade } from '../models/grade.model.js';
 import { FeeInvoice, IFeeInvoice } from '../models/fee.model.js';
@@ -512,46 +516,116 @@ export class ErpService {
 
     const [
       school,
+      activeAcademicYear,
       admins,
       teachers,
       students,
       parents,
       classrooms,
+      classSections,
       subjects,
+      allocations,
+      enrollments,
       sessions,
       attendanceSummary,
       invoices,
       announcements,
     ] = await Promise.all([
       School.findById(schoolId).populate('principalId', 'fullName email phone'),
+      AcademicYear.findOne({ schoolId, isActive: true }),
       User.find({ schoolId, role: ROLES.ADMIN }).select('-password').sort({ createdAt: -1 }),
       Teacher.find({ schoolId }).sort({ createdAt: -1 }),
       User.find({ schoolId, role: ROLES.STUDENT }).select('-password').sort({ createdAt: -1 }),
-      User.find({ schoolId, role: ROLES.PARENT }).select('-password').populate('studentIds', 'fullName email classGrade').sort({ createdAt: -1 }),
+      User.find({ schoolId, role: ROLES.PARENT })
+        .select('-password')
+        .populate('studentIds', 'fullName email classGrade')
+        .sort({ createdAt: -1 }),
       Classroom.find({ schoolId }).populate('classTeacherId', 'fullName specialization'),
+      ClassSection.find({ schoolId })
+        .populate('academicYearId', 'label isActive')
+        .populate('classTeacherId', 'fullName specialization'),
       Subject.find({ schoolId }).populate('teacherId', 'fullName'),
-      Session.find({ schoolId }).populate('teacherId', 'fullName specialization').populate('userId', 'fullName email').sort({ createdAt: -1 }).limit(20),
+      SubjectAllocation.find({ schoolId })
+        .populate('classSectionId', 'grade section')
+        .populate('subjectId', 'name code')
+        .populate('teacherId', 'fullName email'),
+      Enrollment.find({ schoolId }).select('_id classSectionId status'),
+      Session.find({ schoolId })
+        .populate('teacherId', 'fullName specialization')
+        .populate('userId', 'fullName email')
+        .sort({ createdAt: -1 })
+        .limit(30),
       Attendance.find({ schoolId }),
       FeeInvoice.find({ schoolId }),
       Announcement.find({ schoolId }).sort({ createdAt: -1 }).limit(10),
     ]);
 
     const totalAttendance = attendanceSummary.length;
-    const presentCount = attendanceSummary.filter((a) => a.status === ATTENDANCE_STATUS.PRESENT || a.status === ATTENDANCE_STATUS.LATE).length;
+    const presentCount = attendanceSummary.filter(
+      (a) => a.status === ATTENDANCE_STATUS.PRESENT || a.status === ATTENDANCE_STATUS.LATE
+    ).length;
     const attendanceRate = totalAttendance > 0 ? Math.round((presentCount / totalAttendance) * 100) : 0;
 
     const totalFeeAmount = invoices.reduce((s, i) => s + i.amount, 0);
-    const paidFeeAmount = invoices.filter((i) => i.status === FEE_STATUS.PAID).reduce((s, i) => s + i.amount, 0);
+    const paidFeeAmount = invoices
+      .filter((i) => i.status === FEE_STATUS.PAID)
+      .reduce((s, i) => s + i.amount, 0);
+    const overdueInvoicesCount = invoices.filter((i) => i.status === FEE_STATUS.OVERDUE).length;
+
+    const facultyLoad = teachers.map((t) => {
+      const tid = t._id.toString();
+      const teacherAllocations = allocations.filter((a) => {
+        const pop = a.teacherId as unknown as { _id?: Types.ObjectId } | Types.ObjectId | null;
+        const aTid = pop && typeof pop === 'object' && '_id' in pop && pop._id ? pop._id.toString() : pop?.toString();
+        return aTid === tid;
+      });
+      const classTeacherSections = classSections.filter((cs) => {
+        const pop = cs.classTeacherId as unknown as { _id?: Types.ObjectId } | Types.ObjectId | null;
+        const csTid = pop && typeof pop === 'object' && '_id' in pop && pop._id ? pop._id.toString() : pop?.toString();
+        return csTid === tid;
+      });
+      const teacherSessions = sessions.filter((s) => {
+        const pop = s.teacherId as unknown as { _id?: Types.ObjectId } | Types.ObjectId | null;
+        const sTid = pop && typeof pop === 'object' && '_id' in pop && pop._id ? pop._id.toString() : pop?.toString();
+        return sTid === tid;
+      });
+
+      return {
+        teacherId: tid,
+        fullName: t.fullName,
+        email: t.email,
+        specialization: t.specialization,
+        classTeacherSectionsCount: classTeacherSections.length,
+        subjectAllocationsCount: teacherAllocations.length,
+        weeklyPeriodsTotal: teacherAllocations.reduce((sum, a) => sum + (a.weeklyPeriods || 0), 0),
+        scheduledSessionsCount: teacherSessions.length,
+      };
+    });
+
+    const pendingApprovals = {
+      totalPending: overdueInvoicesCount,
+      feeWaivers: 0,
+      leaveRequests: 0,
+      enrollmentTransfers: enrollments.filter((e) => e.status === 'TRANSFERRED').length,
+      overdueInvoicesCount,
+      items: [] as Array<{ id: string; type: string; title: string; status: string }>,
+    };
 
     return {
       school,
+      activeAcademicYear,
+      pendingApprovals,
+      facultyLoad,
       metrics: {
         totalAdmins: admins.length,
         totalTeachers: teachers.length,
         totalStudents: students.length,
         totalParents: parents.length,
         totalClassrooms: classrooms.length,
+        totalClassSections: classSections.length,
         totalSubjects: subjects.length,
+        totalSubjectAllocations: allocations.length,
+        totalEnrollments: enrollments.length,
         totalSessions: sessions.length,
         availableSessions: sessions.filter((s) => s.status === SESSION_STATUS.AVAILABLE).length,
         bookedSessions: sessions.filter((s) => s.status === SESSION_STATUS.BOOKED).length,
@@ -565,7 +639,9 @@ export class ErpService {
       students,
       parents,
       classrooms,
+      classSections,
       subjects,
+      allocations,
       recentSessions: sessions,
       announcements,
     };

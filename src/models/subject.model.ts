@@ -4,6 +4,7 @@ export interface ISubject extends Document {
   schoolId: Types.ObjectId;
   name: string;
   code: string;
+  department: string;
   classroomId?: Types.ObjectId | null;
   teacherId?: Types.ObjectId | null;
   credits: number;
@@ -32,6 +33,13 @@ const subjectSchema = new Schema<ISubject>(
       trim: true,
       uppercase: true,
       maxlength: [24, 'Subject code cannot exceed 24 characters'],
+    },
+    department: {
+      type: String,
+      default: 'General',
+      trim: true,
+      maxlength: [80, 'Department cannot exceed 80 characters'],
+      index: true,
     },
     classroomId: {
       type: Schema.Types.ObjectId,
