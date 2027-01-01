@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { AdminController } from '../controllers/admin.controller.js';
-import { authenticateUser, requireRole } from '../middlewares/auth.middleware.js';
+import { AcademicController } from '../controllers/academic.controller.js';
+import { authenticateUser, requirePermission, requireRole } from '../middlewares/auth.middleware.js';
 import { validateRequest } from '../middlewares/validate.middleware.js';
 import {
   activityLogsQuerySchema,
@@ -9,7 +10,8 @@ import {
   adminOverviewQuerySchema,
   createAdminSchema,
 } from '../schemas/admin.schema.js';
-import { ROLES } from '../constants/index.js';
+import { csvImportStudentsSchema } from '../schemas/academic.schema.js';
+import { PERMISSIONS, ROLES } from '../constants/index.js';
 
 const router = Router();
 
@@ -67,6 +69,13 @@ router.post(
   requireRole(ROLES.TEACHER, ROLES.PRINCIPAL, ROLES.ADMIN, ROLES.SUPER_ADMIN),
   validateRequest({ body: adminCreateStudentSchema }),
   AdminController.createStudent
+);
+
+router.post(
+  '/import/students',
+  requirePermission(PERMISSIONS.STUDENTS_IMPORT),
+  validateRequest({ body: csvImportStudentsSchema }),
+  AcademicController.importStudentsCsv
 );
 
 export default router;

@@ -1,20 +1,19 @@
 import { Router } from 'express';
 import { ErpController } from '../controllers/erp.controller.js';
-import { authenticateUser, requireRole } from '../middlewares/auth.middleware.js';
+import { authenticateUser, requirePermission, requireRole } from '../middlewares/auth.middleware.js';
 import { validateRequest } from '../middlewares/validate.middleware.js';
 import {
   createAnnouncementSchema,
   createClassroomSchema,
   createFeeInvoiceSchema,
   createParentSchema,
-  createSubjectSchema,
   idParamSchema,
   linkParentStudentsSchema,
   markAttendanceSchema,
   recordGradeSchema,
   updateFeePaymentSchema,
 } from '../schemas/erp.schema.js';
-import { ROLES } from '../constants/index.js';
+import { PERMISSIONS, ROLES } from '../constants/index.js';
 
 const router = Router();
 
@@ -27,15 +26,6 @@ router.post(
   ErpController.createClassroom
 );
 router.get('/academics/classrooms', authenticateUser, ErpController.listClassrooms);
-
-router.post(
-  '/academics/subjects',
-  authenticateUser,
-  requireRole(ROLES.SUPER_ADMIN, ROLES.PRINCIPAL, ROLES.ADMIN),
-  validateRequest({ body: createSubjectSchema }),
-  ErpController.createSubject
-);
-router.get('/academics/subjects', authenticateUser, ErpController.listSubjects);
 
 // Attendance
 router.post(
@@ -88,7 +78,7 @@ router.get('/announcements', authenticateUser, ErpController.listAnnouncements);
 router.get(
   '/principal/overview',
   authenticateUser,
-  requireRole(ROLES.SUPER_ADMIN, ROLES.PRINCIPAL),
+  requirePermission(PERMISSIONS.PRINCIPAL_OVERVIEW),
   ErpController.getPrincipalOverview
 );
 
