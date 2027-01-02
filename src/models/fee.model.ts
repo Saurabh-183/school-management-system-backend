@@ -4,6 +4,8 @@ import { FEE_STATUS, FeeStatus } from '../constants/index.js';
 export interface IFeeInvoice extends Document {
   schoolId: Types.ObjectId;
   studentId: Types.ObjectId;
+  feeStructureId?: Types.ObjectId | null;
+  academicYearId?: Types.ObjectId | null;
   title: string;
   category: 'TUITION' | 'EXAM' | 'LAB' | 'TRANSPORT' | 'OTHER';
   amount: number;
@@ -11,6 +13,8 @@ export interface IFeeInvoice extends Document {
   status: FeeStatus;
   paidAt?: Date | null;
   paymentReference?: string | null;
+  receiptNumber?: string | null;
+  razorpayOrderId?: string | null;
   issuedBy: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -28,6 +32,18 @@ const feeInvoiceSchema = new Schema<IFeeInvoice>(
       type: Schema.Types.ObjectId,
       ref: 'User',
       required: [true, 'studentId is required'],
+      index: true,
+    },
+    feeStructureId: {
+      type: Schema.Types.ObjectId,
+      ref: 'FeeStructure',
+      default: null,
+      index: true,
+    },
+    academicYearId: {
+      type: Schema.Types.ObjectId,
+      ref: 'AcademicYear',
+      default: null,
       index: true,
     },
     title: {
@@ -65,6 +81,18 @@ const feeInvoiceSchema = new Schema<IFeeInvoice>(
       type: String,
       default: null,
       trim: true,
+    },
+    receiptNumber: {
+      type: String,
+      default: null,
+      trim: true,
+      index: true,
+    },
+    razorpayOrderId: {
+      type: String,
+      default: null,
+      trim: true,
+      index: true,
     },
     issuedBy: {
       type: Schema.Types.ObjectId,
