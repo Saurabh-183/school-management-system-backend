@@ -22,8 +22,15 @@ export const createApp = (): Application => {
     })
   );
 
-  // Body parsers
-  app.use(express.json({ limit: '2mb' }));
+  // Body parsers (preserve rawBody on webhook verification)
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
   // Rate limiters (stricter on /auth/*)
