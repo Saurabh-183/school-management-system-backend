@@ -31,4 +31,9 @@ export const config = {
     presignPutExpiresSeconds: parseInt(process.env.S3_PRESIGN_PUT_EXPIRES_SECONDS || '300', 10),
     presignGetExpiresSeconds: parseInt(process.env.S3_PRESIGN_GET_EXPIRES_SECONDS || '120', 10),
   },
+  razorpay: {
+    keyId: process.env.RAZORPAY_KEY_ID || '',
+    keySecret: process.env.RAZORPAY_KEY_SECRET || '',
+    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || 'mentora_razorpay_webhook_dev_secret',
+  },
 };
